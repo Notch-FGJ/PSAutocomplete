@@ -143,7 +143,7 @@ internal sealed class ConsoleModeScope : IDisposable
         };
     }
 
-    public int DrainConsoleEvents(InputRecord[] buffer)
+    public int DrainConsoleEvents(InputRecord[] buffer, int limit = int.MaxValue)
     {
         if (_repeatedBoundary is { } repeat)
         {
@@ -152,7 +152,7 @@ internal sealed class ConsoleModeScope : IDisposable
             return 1;
         }
 
-        if (!PeekConsoleInputW(_inHandle, buffer, (uint)buffer.Length, out uint peeked))
+        if (!PeekConsoleInputW(_inHandle, buffer, (uint)Math.Min(limit, buffer.Length), out uint peeked))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         int count = ReadablePrefix(buffer.AsSpan(0, (int)peeked), _bracketed);
         if (count == 0)

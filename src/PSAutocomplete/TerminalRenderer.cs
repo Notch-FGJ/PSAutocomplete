@@ -3,7 +3,7 @@ using System.Text;
 
 namespace PSAutocomplete;
 
-internal sealed class TerminalRenderer
+internal sealed class TerminalRenderer(EditorOptions options, HistoryStore history)
 {
     private const string BeginSync = "\x1b[?2026h";
     private const string EndSync = "\x1b[?2026l";
@@ -13,17 +13,25 @@ internal sealed class TerminalRenderer
     private const string Reset = "\x1b[0m";
     private const string Bold = "\x1b[1m";
 
-    // Catppuccin Mocha palette
-    private const string FgText = "\x1b[38;2;205;214;244m";
-    private const string FgSubtext0 = "\x1b[38;2;166;173;200m";
-    private const string FgOverlay0 = "\x1b[38;2;108;112;134m";
-    private const string FgSurface2 = "\x1b[38;2;88;91;112m";
-    private const string FgBlue = "\x1b[38;2;137;180;250m";
-    private const string FgGreen = "\x1b[38;2;166;227;161m";
-    private const string FgPeach = "\x1b[38;2;250;179;135m";
-    private const string FgMauve = "\x1b[38;2;203;166;247m";
-    private const string FgLavender = "\x1b[38;2;180;190;254m";
-    private const string BgSurface1 = "\x1b[48;2;69;71;90m";
+    private string FgText => options.Palette["Text"];
+    private string FgSubtext0 => options.Palette["Subtext"];
+    private string FgOverlay0 => options.Palette["Muted"];
+    private string FgSurface2 => options.Palette["Rule"];
+    private string FgBlue => options.Palette["Command"];
+    private string FgPeach => options.Palette["Parameter"];
+    private string FgMauve => options.Palette["Keyword"];
+    private string FgLavender => options.Palette["SelectionText"];
+    private string BgSurface1 => options.Palette["SelectionBackground"];
+    private bool Ascii => options.GlyphMode == GlyphMode.Ascii;
+    private string Marker => options.GlyphMode switch { GlyphMode.Ascii => ">", GlyphMode.NerdFont => "\uf0da", _ => "▸" };
+    private string Clip(string text, int width) => TextWidth.Truncate(text, width, Ascii ? "..." : "…");
+    private string? _filter;
+    private IReadOnlyList<string> _matches = [];
+    private string Display(string text)
+    {
+        var line = TextWidth.SingleLine(text);
+        return Ascii && text.Any(char.IsControl) ? line.Replace(" ↵ ", " / ") : line;
+    }
 
     private int _originCol;
     private int _originRow;
@@ -41,20 +49,20 @@ internal sealed class TerminalRenderer
     {
         if (_styles is null || !ReferenceEquals(text, _styledText))
         {
-            _styles = new SyntaxHighlighter(text);
+            _styles = new SyntaxHighlighter(text, options.Palette);
             _styledText = text;
         }
         return _styles;
     }
 
-    public void Render(LineBuffer buffer, MenuState menu, bool isBusy)
+    public void Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory)
     {
         int w = Math.Max(1, Console.WindowWidth), h = Math.Max(1, Console.WindowHeight);
         var layout = new InputLayout(buffer.Text, _originCol, w);
         var (row, col) = layout.Position(buffer.Cursor);
-        int reserve = menu.Mode != MenuMode.Hidden && w >= 12 && h >= 4 ? Math.Min(3, h - 2) : 0;
+        int reserve = (menu.Mode != MenuMode.Hidden || (options.LayoutMode == LayoutMode.StackedSections && showHistory)) && w >= 12 && h >= 4 ? Math.Min(3, h - 2) : 0;
         int visible = Math.Min(h - reserve, layout.Rows.Count);
-        var lines = BuildMenuLines(menu, isBusy, w, h, h - visible);
+        var lines = BuildMenuLines(menu, isBusy, w, h, h - visible, filter, showHistory);
         int menuCount = Math.Min(lines.Count, h - visible);
         var sb = new StringBuilder(BeginSync).Append(HideCursor);
         MakeRoom(sb, h, visible + menuCount);
@@ -110,29 +118,55 @@ internal sealed class TerminalRenderer
         Console.Write(sb.Append(ShowCursor).Append(EndSync).ToString());
     }
 
-    private static List<string> BuildMenuLines(MenuState menu, bool isBusy, int winW, int winH, int availableRows)
+    internal List<string> BuildMenuLines(MenuState menu, bool isBusy, int winW, int winH, int availableRows, string filter, bool showHistory)
     {
         var lines = new List<string>();
-        if (menu.Mode == MenuMode.Hidden || winW < 12 || availableRows <= 0)
-            return lines;
-
-        int maxBodyRows = Math.Min(Math.Clamp(winH / 3, 3, 8), Math.Max(1, availableRows - 1));
-        menu.VisibleRows = maxBodyRows;
-
+        if (winW < 12 || availableRows <= 0) return lines;
+        bool stacked = options.LayoutMode == LayoutMode.StackedSections;
+        int body = Math.Min(options.MaxRows, Math.Clamp(winH / 3, 3, 40));
+        int budget = Math.Min(availableRows, body + 1 + (options.ShowTooltips ? 1 : 0));
+        const int header = 1;
+        if (stacked && menu.Mode != MenuMode.HistoryList && showHistory && filter.Length > 0)
+        {
+            if (_filter != filter) { _filter = filter; _matches = history.Search(filter, 3); }
+            // Passive section never takes ownership of selection, scroll or grid columns.
+            int n = Math.Min(_matches.Count, Math.Min(body, budget - (menu.Mode == MenuMode.CompletionGrid ? 2 : 0)) - header);
+            if (n > 0)
+            {
+                lines.Add(FormatHeader($"─ History ({_matches.Count}{(_matches.Count == 3 ? "+" : "")}) ", FgMauve, winW));
+                foreach (var entry in _matches.Take(n)) lines.Add($"{FgSubtext0}   {Clip(Display(entry), winW - 4)}{Reset}");
+            }
+        }
+        int available = budget - lines.Count;
+        int rows = Math.Min(body, Math.Max(1, available - header));
         if (menu.Mode == MenuMode.HistoryList)
-            BuildHistoryLines(lines, menu, winW, maxBodyRows);
-        else if (menu.Mode == MenuMode.CompletionGrid)
-            BuildCompletionGridLines(lines, menu, isBusy, winW, maxBodyRows);
-
+        {
+            bool hasGrid = stacked && menu.Completions is { Items.Count: > 0 } && budget >= 4;
+            BuildHistoryLines(lines, menu, winW, hasGrid ? Math.Min(rows, Math.Min(3, budget - 3)) : rows);
+            if (hasGrid && menu.Completions is { } snap && lines.Count + 2 <= budget)
+            {
+                var passive = new MenuState(); passive.UpdateCompletions(snap);
+                BuildCompletionGridLines(lines, passive, false, winW, budget - lines.Count - 1, passive: true);
+            }
+        }
+        else if (menu.Mode == MenuMode.CompletionGrid) BuildCompletionGridLines(lines, menu, isBusy, winW, rows);
+        if (lines.Count > budget) lines.RemoveRange(budget, lines.Count - budget);
         return lines;
     }
 
-    private static void BuildHistoryLines(List<string> lines, MenuState menu, int winW, int maxBodyRows)
+    private void BuildHistoryLines(List<string> lines, MenuState menu, int winW, int maxBodyRows)
     {
+        menu.VisibleRows = maxBodyRows;
         int total = menu.HistoryItems.Count;
         string header = total > 0
             ? $"─ History ({total}) · type to filter · ↑/↓ preview · Tab/Enter confirm · Esc back "
             : "─ History (no matches) · edit to filter · Esc back ";
+        if (!options.ShowHints || options.Bindings.HasCustom) header = $"─ History ({total}) ";
+        else
+        {
+            if (!options.LiveInsertOnNavigate) header = header.Replace("preview", "select");
+            if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) header = header.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
+        }
         lines.Add(FormatHeader(header, FgMauve, winW));
 
         if (total == 0)
@@ -148,11 +182,11 @@ internal sealed class TerminalRenderer
         for (int i = start; i < end; i++)
         {
             bool selected = i == menu.SelectedIndex;
-            string item = TextWidth.Truncate(TextWidth.SingleLine(menu.HistoryItems[i]), contentWidth);
+            string item = Clip(Display(menu.HistoryItems[i]), contentWidth);
             if (selected)
             {
                 string padded = TextWidth.PadRightDisplay(item, contentWidth);
-                lines.Add($"{BgSurface1}{FgLavender}{Bold} ▸ {padded} {Reset}");
+                lines.Add($"{BgSurface1}{FgLavender}{Bold} {Marker} {padded} {Reset}");
             }
             else
             {
@@ -161,8 +195,9 @@ internal sealed class TerminalRenderer
         }
     }
 
-    private static void BuildCompletionGridLines(List<string> lines, MenuState menu, bool isBusy, int winW, int maxBodyRows)
+    private void BuildCompletionGridLines(List<string> lines, MenuState menu, bool isBusy, int winW, int maxBodyRows, bool passive = false)
     {
+        menu.VisibleRows = maxBodyRows;
         var snapshot = menu.Completions;
         if (snapshot is null || snapshot.Items.Count == 0)
             return;
@@ -174,12 +209,12 @@ internal sealed class TerminalRenderer
         int maxItemWidth = 0;
         int sampleCount = Math.Min(total, 80);
         for (int i = 0; i < sampleCount; i++)
-            maxItemWidth = Math.Max(maxItemWidth, TextWidth.GetDisplayWidth(TextWidth.SingleLine(items[i].ListItemText)));
+            maxItemWidth = Math.Max(maxItemWidth, TextWidth.GetDisplayWidth(Display(items[i].ListItemText)));
 
-        int maxCellContent = Math.Min(36, winW - 3);
+        int maxCellContent = Math.Min(options.MaxColumnWidth, winW - 3);
         int cellContentWidth = Math.Clamp(maxItemWidth, 8, maxCellContent);
         int cellOuterWidth = cellContentWidth + 3; // 1 leading space + content + 2 gap spaces
-        int cols = Math.Clamp(winW / cellOuterWidth, 1, 6);
+        int cols = Math.Clamp(winW / cellOuterWidth, 1, options.MaxColumns);
         menu.GridColumns = cols;
         menu.EnsureSelectedVisible();
 
@@ -194,7 +229,10 @@ internal sealed class TerminalRenderer
         string hint = menu.HasSelection
             ? "↑↓←→ preview · Tab/Enter confirm · Esc undo"
             : "↓/Tab select · ↑ history · Enter run";
-        lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark} · {hint} ", FgBlue, winW));
+        bool hints = options.ShowHints && !options.Bindings.HasCustom && !passive;
+        if (!options.LiveInsertOnNavigate) hint = hint.Replace("preview", "select");
+        if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) hint = hint.Replace("Tab/Enter confirm", "Tab confirm");
+        lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark}{(hints ? " · " + hint : "")} ", FgBlue, winW));
 
         var rowSb = new StringBuilder(winW * 2);
         for (int r = startRow; r < endRow; r++)
@@ -208,7 +246,7 @@ internal sealed class TerminalRenderer
 
                 CompletionItem item = items[idx];
                 bool selected = idx == menu.SelectedIndex;
-                string clipped = TextWidth.Truncate(TextWidth.SingleLine(item.ListItemText), cellContentWidth);
+                string clipped = Clip(Display(item.ListItemText), cellContentWidth);
                 string padded = TextWidth.PadRightDisplay(clipped, cellContentWidth);
 
                 if (selected)
@@ -229,32 +267,33 @@ internal sealed class TerminalRenderer
 
         // Show tooltip footer for the actively selected item if informative.
         var selectedItem = menu.GetSelectedCompletion();
-        if (selectedItem is not null && !string.IsNullOrWhiteSpace(selectedItem.ToolTip))
+        if (options.ShowTooltips && selectedItem is not null && !string.IsNullOrWhiteSpace(selectedItem.ToolTip))
         {
-            string tip = TextWidth.SingleLine(selectedItem.ToolTip).Trim();
+            string tip = Display(selectedItem.ToolTip).Trim();
             if (!string.Equals(tip, selectedItem.ListItemText, StringComparison.Ordinal))
             {
-                string clippedTip = TextWidth.Truncate(tip, winW - 4);
-                lines.Add($"{FgOverlay0}  ↳ {FgSubtext0}{clippedTip}{Reset}");
+                string clippedTip = Clip(tip, winW - 4);
+                lines.Add($"{FgOverlay0}  {(Ascii ? ">" : "↳")} {FgSubtext0}{clippedTip}{Reset}");
             }
         }
     }
 
-    private static string FormatHeader(string label, string accentColor, int winW)
+    private string FormatHeader(string label, string accentColor, int winW)
     {
+        if (Ascii) label = label.Replace("─", "-").Replace("↑", "Up").Replace("↓", "Down").Replace("←", "Left").Replace("→", "Right").Replace(" · ", " | ").Replace("…", "...");
         int labelWidth = TextWidth.GetDisplayWidth(label);
         if (labelWidth >= winW)
-            return $"{accentColor}{TextWidth.Truncate(label, winW)}{Reset}";
+            return $"{accentColor}{Clip(label, winW)}{Reset}";
 
         int pad = winW - labelWidth;
-        return $"{accentColor}{label}{FgSurface2}{new string('─', pad)}{Reset}";
+        return $"{accentColor}{label}{FgSurface2}{new string(Ascii ? '-' : '─', pad)}{Reset}";
     }
 
-    private static string GetItemColor(CompletionResultType type) => type switch
+    private string GetItemColor(CompletionResultType type) => type switch
     {
         CompletionResultType.ProviderContainer => FgBlue,
         CompletionResultType.ParameterName => FgPeach,
-        CompletionResultType.Command => FgGreen,
+        CompletionResultType.Command => options.Palette.CandidateCommand,
         CompletionResultType.Variable or CompletionResultType.Property or CompletionResultType.Method => FgMauve,
         _ => FgText,
     };

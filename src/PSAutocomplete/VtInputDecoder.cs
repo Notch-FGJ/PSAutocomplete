@@ -79,7 +79,9 @@ internal sealed class VtInputDecoder(LineEditor editor)
         }
         if (_sequence.Length == 1 && ch is not ('[' or 'O'))
         {
-            _sequence.Clear(); bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
+            _sequence.Clear();
+            if (editor.TryVtAltBinding(ch, out var altKey)) return editor.HandleKey(altKey, out _);
+            bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
         }
         if (_sequence.Length == 1) { _sequence.Append(ch); return false; }
         if (ch is >= '@' and <= '~')

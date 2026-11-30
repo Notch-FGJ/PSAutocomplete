@@ -69,12 +69,18 @@ def main():
             if mode == 'True':
                 expect('\x1b[?2004h')
             proc.write('no-hit\x12\x15\x1b[A\x1b[A\x1b[B\r')  # Clear search; older/older/newer; single Enter.
+        for mode in ('Win32', 'VT'):
+            expect('P2_MODULE_READY_' + mode)
+            if mode == 'VT':
+                expect('\x1b[?2004h')
+            proc.write('module-line\x07tail\r')  # Remapped Ctrl+G submits without eating Console.ReadLine's tail.
+            expect('P2_MODULE_DONE_' + mode)
         expect('P1A_CONSOLE_PASS')
         exit_code = Queue()
         Thread(target=lambda: exit_code.put(proc.wait()), daemon=True).start()
         if exit_code.get(timeout=6) != 0:
             raise RuntimeError('Private pwsh did not exit successfully')
-        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; both paths close empty search and recall inline')
+        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks submit on a remapped key and preserve cooked tail')
     finally:
         proc.close(force=True)
 

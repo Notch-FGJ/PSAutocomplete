@@ -13,4 +13,11 @@
     <InternalsVisibleTo Include="PSAutocomplete.Tests" />
     <PackageReference Include="PowerShellStandard.Library" Version="5.1.1" PrivateAssets="all" />
   </ItemGroup>
+  <!-- The build output is a standalone, name-importable PowerShell module. -->
+  <Target Name="PackageModule" AfterTargets="Build">
+    <ItemGroup>
+      <ModuleFiles Include="$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psd1;$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psm1;$(TargetPath)" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ModuleFiles)" DestinationFolder="$(MSBuildProjectDirectory)/../../bin/$(Configuration)/PSAutocomplete" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

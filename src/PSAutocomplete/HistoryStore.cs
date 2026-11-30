@@ -1,54 +1,97 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace PSAutocomplete;
+
+internal enum HistoryDisposition { Skip, Memory, Disk }
+internal sealed class HistoryRules
+{
+    internal static readonly HistoryRules Default = new([], []);
+    private readonly Regex[] _skip, _memory;
+    internal HistoryRules(string[] skip, string[] memory)
+    {
+        static Regex[] Build(string[] patterns) => patterns.Select(p => new Regex(p ?? throw new ArgumentException("History filters must be regex strings."),
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100))).ToArray();
+        _skip = Build(skip); _memory = Build(memory);
+    }
+    internal HistoryDisposition Classify(string command, HistoryMode mode)
+    {
+        if (mode == HistoryMode.Disabled || string.IsNullOrWhiteSpace(command)) return HistoryDisposition.Skip;
+        try
+        {
+            if (_skip.Any(p => p.IsMatch(command))) return HistoryDisposition.Skip;
+            return mode == HistoryMode.MemoryOnly || _memory.Any(p => p.IsMatch(command)) ? HistoryDisposition.Memory : HistoryDisposition.Disk;
+        }
+        catch (RegexMatchTimeoutException) { return HistoryDisposition.Skip; } // Fail closed before adding to memory or disk.
+    }
+}
 
 internal sealed class HistoryStore
 {
     private readonly string _historyPath;
     private readonly List<string> _entries = [];
     private readonly object _lock = new();
+    private EditorOptions _options;
 
-    public HistoryStore(string? historyPath = null)
+    public HistoryStore(string? historyPath = null, EditorOptions? options = null)
     {
-        _historyPath = string.IsNullOrWhiteSpace(historyPath) ? GetDefaultHistoryPath() : historyPath;
-        LoadFromFile();
+        _historyPath = historyPath ?? GetDefaultHistoryPath();
+        _options = options ?? new EditorOptions();
+        if (_options.HistoryMode == HistoryMode.File) LoadFromFile();
     }
-
-    public static string GetDefaultHistoryPath()
+    public static string GetDefaultHistoryPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl");
+    public void SetPolicy(EditorOptions options)
     {
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(local, "PSAutocomplete", "history.jsonl");
-    }
-
-    // JSONL separates commands, not logical lines. LF is the editor's newline.
-    public void Add(string command)
-    {
-        if (string.IsNullOrWhiteSpace(command)) return;
-        command = LineBuffer.NormalizeNewlines(command);
-
         lock (_lock)
         {
-            if (_entries.Count > 0 && string.Equals(_entries[^1], command, StringComparison.Ordinal)) return;
-            _entries.Add(command);
-            if (_entries.Count > 5000) _entries.RemoveAt(0);
-
-            try
+            var old = _options;
+            bool modeChanged = old.HistoryMode != options.HistoryMode;
+            _options = options;
+            if (modeChanged)
             {
-                string? dir = Path.GetDirectoryName(_historyPath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
-
-                File.AppendAllText(_historyPath, JsonSerializer.Serialize(command) + Environment.NewLine);
+                _entries.Clear();
+                if (options.HistoryMode == HistoryMode.File) LoadFromFile();
             }
-            catch
+            else
             {
-                // Keep interactive shell usable even if the history file is locked.
+                if (!old.SkipCommands.SequenceEqual(options.SkipCommands))
+                    _entries.RemoveAll(s => options.Rules.Classify(s, options.HistoryMode) == HistoryDisposition.Skip);
+                if (old.HistoryDuplicates != options.HistoryDuplicates && options.HistoryDuplicates == HistoryDuplicates.All)
+                {
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    _entries.Reverse(); _entries.RemoveAll(s => !seen.Add(s)); _entries.Reverse();
+                }
+                Trim();
             }
         }
     }
-
-    // Arrow recall walks the whole retained history, not the capped, case-insensitive panel.
+    private void Trim()
+    {
+        if (_entries.Count > _options.MaxHistory) _entries.RemoveRange(0, _entries.Count - _options.MaxHistory);
+    }
+    private bool Remember(string command)
+    {
+        if (_options.HistoryDuplicates != HistoryDuplicates.None && _entries.Count > 0 && _entries[^1] == command) return false;
+        if (_options.HistoryDuplicates == HistoryDuplicates.All) _entries.Remove(command);
+        _entries.Add(command); Trim(); return true;
+    }
+    public void Add(string command)
+    {
+        command = LineBuffer.NormalizeNewlines(command);
+        lock (_lock)
+        {
+            var rule = _options.Rules.Classify(command, _options.HistoryMode);
+            if (rule == HistoryDisposition.Skip || !Remember(command) || rule != HistoryDisposition.Disk) return;
+            try
+            {
+                string? dir = Path.GetDirectoryName(_historyPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.AppendAllText(_historyPath, JsonSerializer.Serialize(command) + Environment.NewLine);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
     public IReadOnlyList<string> RecallNewestFirst()
     {
         lock (_lock)
@@ -56,78 +99,49 @@ internal sealed class HistoryStore
             var items = new List<string>(_entries.Count);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = _entries.Count - 1; i >= 0; i--)
-                if (seen.Add(_entries[i])) items.Add(_entries[i]);
+                if (_options.HistoryDuplicates == HistoryDuplicates.None || seen.Add(_entries[i])) items.Add(_entries[i]);
             return items;
         }
     }
-
     public List<string> Search(string query, int maxCount = 80)
     {
-        string needle = query; // Spaces and line breaks typed into a live filter are significant.
-        var prefixMatches = new List<string>();
-        var substringMatches = new List<string>();
+        var prefix = new List<string>(); var substring = new List<string>(); var fuzzy = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
         lock (_lock)
         {
             for (int i = _entries.Count - 1; i >= 0; i--)
             {
                 string item = _entries[i];
-                if (!seen.Add(item))
-                    continue;
-
-                if (string.IsNullOrEmpty(needle))
-                {
-                    prefixMatches.Add(item);
-                    if (prefixMatches.Count >= maxCount)
-                        break;
-                    continue;
-                }
-
-                if (item.StartsWith(needle, StringComparison.OrdinalIgnoreCase))
-                {
-                    prefixMatches.Add(item);
-                }
-                else if (item.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                {
-                    substringMatches.Add(item);
-                }
-
-                if (prefixMatches.Count + substringMatches.Count >= maxCount * 2)
-                    break;
+                if (_options.HistoryDuplicates != HistoryDuplicates.None && !seen.Add(item)) continue;
+                if (item.StartsWith(query, StringComparison.OrdinalIgnoreCase)) { prefix.Add(item); if (prefix.Count == maxCount) break; }
+                else if (_options.HistoryMatch != HistoryMatch.Prefix && substring.Count < maxCount && item.Contains(query, StringComparison.OrdinalIgnoreCase)) substring.Add(item);
+                else if (_options.HistoryMatch == HistoryMatch.Fuzzy && fuzzy.Count < maxCount && Subsequence(query, item)) fuzzy.Add(item);
             }
         }
-
-        var result = new List<string>(Math.Min(maxCount, prefixMatches.Count + substringMatches.Count));
-        result.AddRange(prefixMatches.Take(maxCount));
-        if (result.Count < maxCount)
-            result.AddRange(substringMatches.Take(maxCount - result.Count));
-        return result;
+        return prefix.Concat(substring).Concat(fuzzy).Take(maxCount).ToList();
     }
-
+    private static bool Subsequence(string query, string item)
+    {
+        int i = 0;
+        foreach (char c in item) if (char.ToUpperInvariant(c) == char.ToUpperInvariant(query[i]) && ++i == query.Length) return true;
+        return false;
+    }
     private void LoadFromFile()
     {
-        if (!File.Exists(_historyPath))
-            return;
-
+        if (!File.Exists(_historyPath)) return;
         try
         {
             foreach (string line in File.ReadLines(_historyPath, Encoding.UTF8))
             {
                 try
                 {
-                    string? entry = JsonSerializer.Deserialize<string>(line);
-                    if (!string.IsNullOrWhiteSpace(entry)) _entries.Add(LineBuffer.NormalizeNewlines(entry));
+                    if (JsonSerializer.Deserialize<string>(line) is not { } text) continue;
+                    text = LineBuffer.NormalizeNewlines(text);
+                    if (_options.Rules.Classify(text, _options.HistoryMode) != HistoryDisposition.Skip) Remember(text);
                 }
-                catch (JsonException) { } // Skip a malformed record, not the remainder of the file.
+                catch (JsonException) { }
             }
-
-            if (_entries.Count > 5000)
-                _entries.RemoveRange(0, _entries.Count - 5000);
         }
-        catch
-        {
-            // Ignore corrupted/inaccessible history file on startup.
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }

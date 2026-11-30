@@ -54,11 +54,19 @@ if ($ConsoleChild) {
             $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $vt, '')
             if ($line -cne $expected) { throw "Empty-line arrow recall after clearing search (VT=$vt): [$line]" }
         }
+        foreach ($mode in 'Win32','VT') {
+            Set-PSAutocompleteOption @{ HistoryMode='Disabled'; InputMode=$mode; KeyMap=@{'Ctrl+G'='AcceptLine'} }
+            [Console]::WriteLine("P2_MODULE_READY_$mode")
+            $line = PSConsoleHostReadLine
+            if ($line -cne 'module-line' -or [Console]::ReadLine() -cne 'tail') { throw "Actual module hook lost text or type-ahead: $mode" }
+            [Console]::WriteLine("P2_MODULE_DONE_$mode")
+        }
     } finally { [IO.File]::Delete($file) }
     [Console]::WriteLine('P1A_CONSOLE_PASS'); exit 0
 }
 [PSAutocomplete.Tests.Phase1A]::Replay() | ForEach-Object { "PASS $_" }
 [PSAutocomplete.Tests.Phase1B]::Replay() | ForEach-Object { "PASS $_" }
+[PSAutocomplete.Tests.Phase2]::Replay() | ForEach-Object { "PASS $_" }
 
 $cases = @('Get-Ch', 'dotnet bu')
 foreach ($cli in @{ uv = 'uv run --a'; fd = 'fd --ex'; rg = 'rg --co' }.GetEnumerator()) {

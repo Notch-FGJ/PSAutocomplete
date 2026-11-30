@@ -86,6 +86,8 @@ internal sealed class MenuState
         ScrollTopRow = 0;
     }
 
+    public void ForgetCompletions() => Completions = null;
+
     public void ShowHistory(IReadOnlyList<string> matches)
     {
         HistoryItems = matches;

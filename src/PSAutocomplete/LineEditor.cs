@@ -3,7 +3,7 @@ using System.Management.Automation;
 namespace PSAutocomplete;
 
 // Owned by the input thread. Navigation changes the preview, not the edit revision.
-internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard = null)
+internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard = null, EditorOptions? options = null)
 {
     public LineBuffer Buffer { get; } = new();
     public MenuState Menu { get; } = new();
@@ -12,6 +12,9 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     public bool Finished => SubmittedLine is not null;
     public bool AwaitingCompletion => _awaiting;
 
+    private readonly EditorOptions _options = options ?? new();
+    internal string FilterText => BaseText;
+    internal bool ShowSecondaryHistory { get; private set; }
     private long _revision;
     private readonly EditJournal _journal = new();
     private EditPoint? _origin;
@@ -27,6 +30,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private void Invalidate(bool request, bool select = false)
     {
         _revision++;
+        ShowSecondaryHistory = request && Buffer.Length > 0;
         _requestDue = _awaiting = request && Buffer.Length > 0;
         // Keep the visible grid steady during refresh, but make it display-only.
         // CurrentGrid checks its original revision before any selection.
@@ -60,8 +64,9 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private bool CurrentGrid => Menu.Mode == MenuMode.CompletionGrid &&
         Menu.Completions is { } snap && snap.Matches(_revision, BaseText, BaseCursor);
 
-    private void Preview()
+    private void Preview(bool confirm = false)
     {
+        if (!_options.LiveInsertOnNavigate && !confirm) return;
         if (!Menu.HasSelection || (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid))
             return;
         _origin ??= Buffer.Capture();
@@ -71,7 +76,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         else if (Menu.GetSelectedCompletion() is { } item && Menu.Completions is { } snap)
         {
             string text = LineBuffer.NormalizeNewlines(item.CompletionText);
-            if (item.ResultType == CompletionResultType.ProviderContainer && !text.EndsWith('\\') &&
+            if (_options.AutoAppendDirectorySeparator && item.ResultType == CompletionResultType.ProviderContainer && !text.EndsWith('\\') &&
                 !text.EndsWith('/') && !text.EndsWith('\'') && !text.EndsWith('"'))
                 text += "\\";
             Buffer.Restore(_origin.Value);
@@ -86,12 +91,15 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         Menu.ClearSelection();
     }
 
-    private void Confirm()
+    private void Confirm(bool enter = false)
     {
-        if (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid)
-            UndoPreview();
+        if (!Menu.HasSelection || (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid)) { UndoPreview(); return; }
+        bool execute = enter && (_options.EnterBehaviorWhenSelected == EnterBehavior.ConfirmAndExecute ||
+            (_options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly && Menu.Mode == MenuMode.HistoryList));
+        if (!_options.LiveInsertOnNavigate) Preview(confirm: true);
         if (_origin is { } state && state.Text != Buffer.Text) _journal.Record(state);
-        _origin = null; // The current preview is now the edited text, never a submission.
+        _origin = null;
+        if (execute) { SubmittedLine = Buffer.Text; return; }
         Invalidate(request: true);
     }
 
@@ -107,6 +115,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         else
         {
             Buffer.ClearSelection();
+            if (Menu.Completions is { } cached && !cached.Matches(_revision, Buffer.Text, Buffer.Cursor)) Menu.ForgetCompletions();
             Menu.ShowHistory(history.Search(Buffer.Text));
         }
     }
@@ -137,6 +146,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (Menu.Mode != MenuMode.HistoryList) { Invalidate(request: true); return; }
         _revision++;
         _requestDue = _awaiting = _selectOnArrival = false;
+        Menu.ForgetCompletions();
         Menu.ShowHistory(history.Search(Buffer.Text));
     }
 
@@ -221,6 +231,8 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (_journal.Restore(Buffer, redo)) TextEdited();
     }
 
+    internal bool TryVtAltBinding(char ch, out KeyEventRecord key) => _options.Bindings.TryVtAlt(ch, out key);
+
     // Return unconsumed repeats only when the key ended this prompt.
     public bool HandleKey(KeyEventRecord key, out ushort remaining)
     {
@@ -251,6 +263,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
 
     private void Dispatch(KeyEventRecord key)
     {
+        key = _options.Bindings.Resolve(key);
         ushort vk = key.wVirtualKeyCode;
         bool ctrl = key.Ctrl && !key.Alt, shift = key.Shift;
         if (vk is not (0x26 or 0x28)) _goalColumn = null;
@@ -297,7 +310,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         switch (vk)
         {
             case 0x0D: // Enter
-                if (Menu.HasSelection) Confirm(); else SubmittedLine = Buffer.Text;
+                if (Menu.HasSelection) Confirm(enter: true); else SubmittedLine = Buffer.Text;
                 break;
             case 0x09: // Tab
                 if (Menu.HasSelection) Confirm();
@@ -311,7 +324,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
                 else if (Menu.HasSelection) UndoPreview();
                 else if (Buffer.HasSelection) Buffer.ClearSelection();
-                else if (Menu.Mode != MenuMode.Hidden || _awaiting) Invalidate(request: false);
+                else if (Menu.Mode != MenuMode.Hidden || _awaiting || (_options.LayoutMode == LayoutMode.StackedSections && ShowSecondaryHistory)) Invalidate(request: false);
                 else if (Buffer.Length > 0) Change(() => { Buffer.Clear(); return true; });
                 break;
             case 0x26: // Up

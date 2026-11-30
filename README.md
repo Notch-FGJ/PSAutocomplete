@@ -1,8 +1,8 @@
 # PSAutocomplete
 
-运行在 Windows `pwsh` 进程内的实时补全与行编辑 PoC。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
+运行在 Windows `pwsh` 进程内的实时补全与行编辑模块。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
 
-**当前实现：Phase 1B（历史筛选与行编辑）。** 默认延用已验收的 Win32 输入、实时预览和两步确认。历史列表可以边打字边筛，不再自动填入首项；编辑器支持多行、选区、按词删除和撤销。需要终端发起的多行粘贴时，可显式启用 VT 输入。
+**当前实现：Phase 2（模块化与配置）。** 可导入当前会话、停用并恢复原来的读行函数。默认键位、单面板、Mocha 配色和独立历史保持 Phase 1B 的行为。常规模块不改 prompt、编码、profile 或用户的补全器；旧的独立演示入口仍可用。
 
 | 已验证环境 | 证据范围 |
 | :--- | :--- |
@@ -33,14 +33,15 @@
 
 ---
 
-## 2. 当前 PoC 架构与实现现状
+## 2. 模块、启动与配置
 
 ### 输入线程与宿主线程
 
-`Reader.ReadLine()` 让独立线程处理 Win32 输入与 VT 绘制，宿主线程留在当前 Runspace 中执行原生补全，以便访问当前会话的变量和已注册的 completer。
+模块的 `EditorSession.ReadLine()` 让独立线程处理 Win32/VT 输入与绘制，宿主线程留在当前 Runspace 中执行原生补全，以便访问当前会话的变量和已注册的 completer。
 
 ```text
-Start-Poc.ps1 -> pwsh -NoProfile -> Host.ps1 -> PSConsoleHostReadLine -> Reader.ReadLine()
+通常使用: Import-Module PSAutocomplete -> PSConsoleHostReadLine -> EditorSession -> Reader
+独立演示: Start-Poc.ps1 -> pwsh -NoProfile -> Host.ps1 -> 同一模块 (+ 演示提示符和补全器)
 
 输入 / 绘制线程                               宿主线程 (当前 Runspace)
 ReadConsoleInputW -> 编辑缓冲区               等待请求，保留一个待处理槽位
@@ -56,10 +57,14 @@ VT 绘制
 ```text
 PSAutocomplete/
 ├── Start-Poc.ps1                  # 检测变更 -> dotnet build -> 启动独立 pwsh (-NoProfile)
-├── Host.ps1                       # 设置 UTF-8、内存加载 DLL (不锁文件)、注册实验 CLI 补全、接管 PSConsoleHostReadLine
+├── Host.ps1                       # 只在独立演示中设置 UTF-8、提示符和实验 CLI 补全
+├── module/                        # 模块清单和读行接管/恢复入口
+├── examples/compact.psd1          # 可直接加载的会话配置
 └── src/PSAutocomplete/
     ├── PSAutocomplete.csproj      # net10.0 类库，PowerShellStandard.Library 仅供编译期引用
     ├── Reader.cs                  # 双线程编排、读入批次、退出回收、RunCompletionProbes 诊断入口
+    ├── EditorSession.cs           # 每个模块实例的配置快照和历史生命周期
+    ├── KeyBindings.cs / Palette.cs # 由两种输入路径共用的按键映射和渲染配色
     ├── LineEditor.cs              # 输入线程和回放测试共用的按键、预览及补全版本状态机
     ├── CompletionEngine.cs        # Latest-Wins 单槽覆盖队列 + 宿主线程原生 CompleteInput 执行与退出回收
     ├── ConsoleInterop.cs          # Win32 ConsoleMode 接管 (含 Ctrl+C / VT 输出) + WaitForMultipleObjects / ReadConsoleInputW
@@ -75,11 +80,48 @@ PSAutocomplete/
     └── HistoryStore.cs            # 独立 JSONL 历史，一条命令（含多行）占一条记录
 ```
 
-### 快速启动与诊断
+### 环境
 
-从仓库根目录运行。输入层依赖 Win32 控制台，脚本启动 `pwsh.exe`；从源码构建需要支持 `net10.0` 的 SDK（如 .NET 10 SDK），加载 DLL 则取决于 **`pwsh` 自身的运行时**。[微软的版本对照表](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-support-lifecycle#powershell-end-of-support-dates)列出 PowerShell 7.4 / 7.5 / 7.6 分别使用 .NET 8 / 9 / 10，不能从编译期引用推断整个 7.x 都兼容。
+模块要求 Windows、PowerShell 7.6+ 且运行时为 .NET 10 或更高版本。独立演示脚本启动 `pwsh.exe`；从源码构建需要支持 `net10.0` 的 SDK（如 .NET 10 SDK），加载 DLL 则取决于 **`pwsh` 自身的运行时**。[微软的版本对照表](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-support-lifecycle#powershell-end-of-support-dates)列出 PowerShell 7.4 / 7.5 / 7.6 分别使用 .NET 8 / 9 / 10，不能从编译期引用推断整个 7.x 都兼容。
 
-> **历史文件：** PoC 只读写 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改日常 PSReadLine 历史。第一次使用时历史为空。每条非空命令以一个 JSON 字符串保存；CRLF/CR 统一为 LF，保留空行、首尾空白和反引号。原单行记录无需迁移。尚无敏感命令过滤，请勿输入不希望落盘的内容。
+### 在当前会话使用
+
+在仓库根目录运行。构建产物位于 `bin/Release/PSAutocomplete/`，目录内的清单、脚本模块和引擎 DLL 可以整体移动；不需要安装到全局模块目录。
+
+```powershell
+dotnet build ./src/PSAutocomplete/PSAutocomplete.csproj -c Release
+Import-Module ./bin/Release/PSAutocomplete/PSAutocomplete.psd1  # 导入即启用
+Get-PSAutocompleteOption
+Set-PSAutocompleteOption -Path ./examples/compact.psd1         # 也支持 JSON
+Set-PSAutocompleteOption @{ InputMode = 'VT'; MaxColumns = 2 }
+Set-PSAutocompleteOption -Reset                               # 恢复当前会话默认值
+Disable-PSAutocomplete                                        # 恢复之前的读行函数
+Enable-PSAutocomplete                                         # 重新启用，保留此实例的配置
+Remove-Module PSAutocomplete                                  # 已启用时也会恢复
+```
+
+若父目录已位于 `$env:PSModulePath`，可直接 `Import-Module PSAutocomplete`。原来使用 PSReadLine 或自定义读行函数都会恢复；原来无函数则恢复为空。如果其他模块后来接管，停用不会覆盖它。设置仅作用于当前模块实例，从下一次读行生效，不写 profile。文件路径由调用者显式指定；用 PSD1 时只读取数据文件，不执行脚本。重编引擎后用新的 pwsh 会话加载；`Import-Module -Force` 不会热替换不同的 CLR 程序集。
+
+### 配置契约
+
+`Set-PSAutocompleteOption` 按顶层字段更新；数组、`KeyMap`、`Colors` 整体替换，单个字段设为 `$null` 即恢复该字段的默认值。未知键、非法配色/键位/正则或超范围数值会拒绝整次更新，保留上次配置。`Get-PSAutocompleteOption` 返回独立快照。下面是实际生效的选项，最短示例见 [compact.psd1](examples/compact.psd1)。
+
+| 选项 | 可选值 / 作用 |
+| :--- | :--- |
+| InputMode | `Win32`（默认）或 `VT`（终端括号粘贴）。 |
+| KeyMap | 快捷键 → 动作的覆盖，如 `@{'Ctrl+G'='History'; 'Ctrl+R'='Ignore'}`。不覆盖的按键保留默认行为；要移动而非增加别名，显式 Ignore 原键。支持 Enter/Tab/Escape/Backspace/Delete、方向键和 Home/End，或带 Ctrl/Alt 的字母，可加 Shift；VT 以终端实际能区分的键码为准。完整动作名见 [KeyBindings.cs](src/PSAutocomplete/KeyBindings.cs)。自定义映射时隐藏默认键位提示。 |
+| EnterBehaviorWhenSelected | `Confirm`（默认只确认）、`ConfirmAndExecute`（确认并提交）、`ExecuteHistoryOnly`（只对历史项直接执行）。默认 Tab 对应的 `Complete` 动作始终不执行。 |
+| LiveInsertOnNavigate / AutoAppendDirectorySeparator | 默认均开启；前者关闭时方向键只高亮，确认时才替换；后者控制目录补全的自动分隔符。 |
+| LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。非焦点区只展示，空间不足优先保留焦点区。 |
+| MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。ShowHints / ShowTooltips 分别控制提示和详情。 |
+| Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
+| HistoryMode / HistoryPath | `File`（默认）、`MemoryOnly`、`Disabled`。File 使用专用 JSONL；自定义路径必须为绝对 `.jsonl` 路径。模式/路径切换隔离历史，不把内存会话的条目抄回磁盘。 |
+| SkipCommands / MemoryOnlyCommands | 不区分大小写的非回溯正则数组，对完整命令匹配。前者既不记忆也不落盘；后者仅入本会话内存。跳过优先，匹配超时跳过。默认均为空，未内置敏感命令识别。 |
+| MaxHistory / HistoryDuplicates / HistoryMatch | 内存最多 1–100000 条（默认 5000，不截断磁盘文件）。去重 `Consecutive`（默认，合并相邻记录，回溯去重）、`All`（同条目移到最新）、`None`。匹配 `PrefixAndSubstring`（默认）、`Prefix`、`Fuzzy`（前缀优先，再子串、再有序子序列）。 |
+
+> 默认历史文件是 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改 PSReadLine 日常历史。每条命令以一个 JSON 字符串保存，保留换行和空白。过滤和容量配置不重写或清理既有磁盘记录。
+
+### 独立演示与诊断
 
 ```powershell
 .\Start-Poc.ps1           # 必要时构建，启动独立 pwsh；输入 exit 退出
@@ -112,7 +154,7 @@ PSAutocomplete/
   - **随时无缝接手编辑**：预览填入后，直接打字、敲空格、退格、删词或在历史模式下左右移动光标，直接保留当前已填入内容继续编辑；
   - **确认与执行分离**：有选中项时 `Tab` 与 `Enter` 均确认填入并继续编辑；无选中项时 `Enter` 提交执行；
   - **撤销预览**：`Esc` 恢复手动选择前的查询及光标；直接编辑后已接管当前行，Esc 退出历史只关闭面板，不撤销已输入的字符。
-- **可配置项规划**：
+- **模块已接入的交互选项**：
   - `EnterBehaviorWhenSelected`: `Confirm`（默认，同 `Tab`）| `ConfirmAndExecute` | `ExecuteHistoryOnly`
   - `LiveInsertOnNavigate`: `true`（默认）| `false`
   - `AutoAppendDirectorySeparator`: `true`（默认，选中目录自动补 `\` 并展开下级）| `false`
@@ -147,13 +189,12 @@ PSAutocomplete/
   - 文本选区与剪贴板（`Shift+方向`、`Ctrl+C` 有选区复制/无选区取消、`Bracketed Paste` 正确处理多行粘贴）。
 - **历史策略（可配置）**：
   - 保持独立历史为默认值；实现写入前过滤和 PSReadLine 格式的保真回读后，再开放共享读写选项；
-  - 开放过滤钩子 / 策略配置（如 `SkipCommands`、`MemoryOnlyCommands`、忽略正则、最大条数与去重策略），支持前缀/子串/模糊匹配排序。
+  - 已提供声明式过滤、最大条数、去重与匹配策略（见第 2 节）。
 
 ### 3.5 模块封装与分发
 
-- 从当前 `Host.ps1` 原型演进为标准 PowerShell 二进制模块（`PSAutocomplete.psd1` + 公开命令如 `Enable-PSAutocomplete`、`Disable-PSAutocomplete`、`Set-PSAutocompleteOption`、`Get-PSAutocompleteOption`、`Register-PSAutocompleteSpec`）；
-- 支持通过 `Import-Module PSAutocomplete` 一行启用，支持加载 JSON/PSD1 配置文件，支持按需一键回退原生 PSReadLine；
-- 面向公开仓库完善 README、安装指南（PowerShell Gallery / GitHub Releases）、示例配置与自动化测试。
+- 当前构建生成标准清单、脚本入口和 C# 引擎 DLL。公开命令为第 2 节的 Enable / Disable / Get / Set；模块导入不会注册或替换 CLI 补全器。
+- 声明式 Spec 注册交给 Phase 3；Gallery / GitHub Releases、安装分发和更广泛的终端矩阵交给 Phase 4。
 
 ---
 
@@ -175,10 +216,11 @@ PSAutocomplete/
 
 ### 自动验证
 
-在仓库根目录运行。脚本沿用 Phase 1A 的入口，同时运行 [已有回归与历史示例](tests/Phase1A.cs)、[Phase 1B 编辑回放](tests/Phase1B.cs) 和原生补全探针。历史使用临时文件；剪贴板交互用固定文本替身，不读写系统剪贴板。
+在仓库根目录运行。脚本沿用 Phase 1A 的入口，同时运行 [已有回归与历史示例](tests/Phase1A.cs)、[Phase 1B 编辑回放](tests/Phase1B.cs)、[Phase 2 策略回放](tests/Phase2.cs) 和原生补全探针。历史使用临时文件；剪贴板交互用固定文本替身，不读写系统剪贴板。
 
 ```powershell
 .\tests\Test-Phase1A.ps1
+.\tests\Test-Module.ps1    # 独立进程：启停/卸载、会话隔离、配置校验及示例
 # 上一步构建后，在独立 Windows ConPTY 中运行 Win32 和 VT 两种输入路径
 uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
 ```
@@ -189,10 +231,14 @@ uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
 2. **多行和真实剪贴板**：默认模式输入 `Write-Output one`，Shift+Enter 后输入 `Write-Output two`。用 Shift+方向选几个无敏感内容的字符，依次试 Ctrl+C / Ctrl+V、Ctrl+Z / Ctrl+Y；观察换行、选区和光标。最终 Enter 才执行。可顺手试 Ctrl+Backspace / Ctrl+Delete 的终端映射。
 3. **终端发起的粘贴**：用 `.\Start-Poc.ps1 -VtInput` 启动，使用终端的粘贴快捷键粘入上述两条无害命令。按 Enter 前没有命令输出；Ctrl+Z / Ctrl+Y 可整段撤销/恢复。执行后再按 Ctrl+R 查询，应当只有一条完整的多行历史记录对应这次执行。
 
+### Phase 2 人工验收（终端可见效果）
+
+1. 在常用 pwsh 中按第 2 节导入模块。提示符应保持原样，默认编辑手感不变；最后用 `Disable-PSAutocomplete` 切回原读行。
+2. 模块启用时加载 `examples/compact.psd1`；执行两条有共同前缀的无害命令，再输入前缀。查看上方历史、下方补全和 TokyoNight 配色；Ctrl+G 进入历史且可选中。用 `Set-PSAutocompleteOption -Reset` 恢复默认。
+
 ## 5. 后续开发顺序
 
 窄屏缩放、长行折行、复合字素（如家庭 emoji）的显示列宽，以及带引号路径的补全仍需覆盖。
 
-1. **Phase 2 — 模块化与配置**：封装可启停的 PowerShell 模块，接入键位、布局、主题和历史策略。
-2. **Phase 3 — 两阶段补全与 CLI Spec**：按第 3.3 节的两种延迟分别验收，再接入 `git`、`agy` 等扩展。
-3. **Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。
+1. **Phase 3 — 两阶段补全与 CLI Spec**：按第 3.3 节的两种延迟分别验收，再接入 `git`、`agy` 等扩展。
+2. **Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。

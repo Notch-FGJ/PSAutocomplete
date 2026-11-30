@@ -9,13 +9,10 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8NoBom
 $OutputEncoding = $utf8NoBom
 
-$dllPath = Join-Path $PSScriptRoot 'src\PSAutocomplete\bin\Release\net10.0\PSAutocomplete.dll'
-if (-not (Test-Path -LiteralPath $dllPath)) {
-    throw "PSAutocomplete assembly not found: $dllPath. Run Start-Poc.ps1 first."
-}
-
-# Load from memory bytes so running POC sessions never lock PSAutocomplete.dll during rebuilds.
-$null = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllPath))
+$manifest = Join-Path $PSScriptRoot 'bin/Release/PSAutocomplete/PSAutocomplete.psd1'
+if (-not (Test-Path -LiteralPath $manifest)) { throw "Module not built: $manifest. Run Start-Poc.ps1 first." }
+Import-Module $manifest
+if ($VtInput) { Set-PSAutocompleteOption @{ InputMode = 'VT' } }
 
 # Register native argument completers for the experimental CLI set so
 # CommandCompletion.CompleteInput picks them up automatically.
@@ -59,13 +56,6 @@ function global:prompt {
     $leaf = Split-Path -Leaf $cwd
     if (-not $leaf) { $leaf = $cwd }
     "`e[38;2;203;166;247m[POC]`e[0m `e[38;2;137;180;250m$leaf`e[0m `e[38;2;148;226;213m❯`e[0m "
-}
-
-# Replace the host line reader directly instead of hooking inside PSReadLine.
-if ($VtInput) {
-    function global:PSConsoleHostReadLine { [PSAutocomplete.Reader]::ReadLine($true) }
-} else {
-    function global:PSConsoleHostReadLine { [PSAutocomplete.Reader]::ReadLine() }
 }
 
 $extra = if ($loadedCompleters.Count -gt 0) { $loadedCompleters -join ', ' } else { 'none' }
