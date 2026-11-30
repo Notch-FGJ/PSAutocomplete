@@ -2,140 +2,111 @@ using System.Text;
 
 namespace PSAutocomplete;
 
+internal readonly record struct EditPoint(string Text, int Cursor, int? Anchor);
+
 internal sealed class LineBuffer
 {
     private readonly StringBuilder _sb = new();
-
+    private string? _text;
     public int Cursor { get; private set; }
+    public int? Anchor { get; private set; }
     public int Length => _sb.Length;
-    public string Text => _sb.ToString();
+    public string Text => _text ??= _sb.ToString();
+    public bool HasSelection => Anchor.HasValue && Anchor != Cursor;
+    public int SelectionStart => Math.Min(Cursor, Anchor ?? Cursor);
+    public int SelectionEnd => Math.Max(Cursor, Anchor ?? Cursor);
+    public string SelectedText => Text[SelectionStart..SelectionEnd];
+    public EditPoint Capture() => new(Text, Cursor, Anchor);
+    public void Restore(EditPoint state) { SetText(state.Text, state.Cursor); Anchor = state.Anchor; }
 
-    public void Clear()
-    {
-        _sb.Clear();
-        Cursor = 0;
-    }
-
+    // Only terminal CR/CRLF are newlines here. Other Unicode separators may be command data.
+    public static string NormalizeNewlines(string s) => s.Contains('\r') ? s.Replace("\r\n", "\n").Replace('\r', '\n') : s;
+    public void Clear() => SetText("");
     public void SetText(string text, int? cursor = null)
     {
-        _sb.Clear();
-        _sb.Append(text);
-        Cursor = BoundaryAtOrBefore(Math.Clamp(cursor ?? _sb.Length, 0, _sb.Length));
+        _sb.Clear().Append(text);
+        _text = text;
+        Cursor = BoundaryAtOrBefore(Math.Clamp(cursor ?? Length, 0, Length));
+        Anchor = null;
     }
 
-    public void Insert(string text)
+    public void StartSelection() => Anchor ??= Cursor;
+    public void ClearSelection() => Anchor = null;
+    public void CollapseSelection(bool left) { Cursor = left ? SelectionStart : SelectionEnd; Anchor = null; }
+    public bool DeleteSelection()
     {
-        _sb.Insert(Cursor, text);
-        Cursor += text.Length;
+        if (!HasSelection) return false;
+        ReplaceRange(SelectionStart, SelectionEnd - SelectionStart, ""); return true;
     }
+    public void Insert(string text) => ReplaceRange(SelectionStart, SelectionEnd - SelectionStart, text);
 
-    public bool Backspace()
+    public bool Backspace() => DeleteSelection() || (Cursor > 0 && Remove(BoundaryAtOrBefore(Cursor - 1), Cursor));
+    public bool Delete() => DeleteSelection() || (Cursor < Length && Remove(Cursor, NextBoundary(Cursor)));
+    public bool MoveLeft() => Cursor > 0 && Move(BoundaryAtOrBefore(Cursor - 1));
+    public bool MoveRight() => Cursor < Length && Move(NextBoundary(Cursor));
+    public bool MoveHome() => Move(0);
+    public bool MoveEnd() => Move(Length);
+    public bool MoveLineStart() => Move(LineStart(Cursor));
+    public bool MoveLineEnd() => Move(LineEnd(Cursor));
+
+    public bool MoveWordLeft() => Move(WordLeft(Cursor));
+    public bool MoveWordRight() => Move(WordRight(Cursor));
+    public bool DeleteWordBackward() => DeleteSelection() || Remove(WordLeft(Cursor), Cursor);
+    public bool DeleteWordForward() => DeleteSelection() || Remove(Cursor, WordRight(Cursor));
+    public bool DeleteToStart() => DeleteSelection() || Remove(LineStart(Cursor), Cursor);
+    public bool DeleteToEnd() => DeleteSelection() || Remove(Cursor, LineEnd(Cursor));
+
+    // Vertical editing follows logical lines; columns use the same tab stops and rune widths as drawing.
+    public bool MoveVertical(int delta, ref int? goalColumn)
     {
-        if (Cursor <= 0)
-            return false;
-        int end = Cursor;
-        MoveLeft();
-        _sb.Remove(Cursor, end - Cursor);
-        return true;
+        int start = LineStart(Cursor), end = LineEnd(Cursor);
+        if (delta < 0 ? start == 0 : end == Length) return false;
+        goalColumn ??= TextWidth.ColumnAfter(Text.AsSpan(start, Cursor - start), 0);
+        int target = delta < 0 ? LineStart(start - 1) : end + 1;
+        int col = 0;
+        while (target < Length && _sb[target] != '\n')
+        {
+            int next = NextBoundary(target);
+            int width = TextWidth.ColumnAfter(Text.AsSpan(target, next - target), col) - col;
+            if (col + width > goalColumn.Value) break;
+            col += width; target = next;
+        }
+        return Move(target);
     }
 
-    public bool Delete()
+    private int LineStart(int pos) { while (pos > 0 && _sb[pos - 1] != '\n') pos--; return pos; }
+    private int LineEnd(int pos) { while (pos < Length && _sb[pos] != '\n') pos++; return pos; }
+    private int WordLeft(int pos)
     {
-        if (Cursor >= _sb.Length)
-            return false;
-        _sb.Remove(Cursor, NextBoundary(Cursor) - Cursor);
-        return true;
+        while (pos > 0 && IsWordSeparator(_sb[pos - 1])) pos--;
+        while (pos > 0 && !IsWordSeparator(_sb[pos - 1])) pos--;
+        return pos;
     }
-
-    public bool MoveLeft()
+    private int WordRight(int pos)
     {
-        if (Cursor <= 0)
-            return false;
-        Cursor = BoundaryAtOrBefore(Cursor - 1);
-        return true;
+        while (pos < Length && !IsWordSeparator(_sb[pos])) pos++;
+        while (pos < Length && IsWordSeparator(_sb[pos])) pos++;
+        return pos;
     }
-
-    public bool MoveRight()
+    private bool Move(int pos) { if (pos == Cursor) return false; Cursor = pos; return true; }
+    private bool Remove(int start, int end)
     {
-        if (Cursor >= Length)
-            return false;
-        Cursor = NextBoundary(Cursor);
-        return true;
+        if (start == end) return false;
+        ReplaceRange(start, end - start, ""); return true;
     }
-
-    public void MoveHome() => Cursor = 0;
-    public void MoveEnd() => Cursor = _sb.Length;
-
-    public bool MoveWordLeft()
-    {
-        if (Cursor <= 0)
-            return false;
-        int pos = Cursor;
-        while (pos > 0 && IsWordSeparator(_sb[pos - 1]))
-            pos--;
-        while (pos > 0 && !IsWordSeparator(_sb[pos - 1]))
-            pos--;
-        Cursor = pos;
-        return true;
-    }
-
-    public bool MoveWordRight()
-    {
-        if (Cursor >= _sb.Length)
-            return false;
-        int pos = Cursor;
-        while (pos < _sb.Length && !IsWordSeparator(_sb[pos]))
-            pos++;
-        while (pos < _sb.Length && IsWordSeparator(_sb[pos]))
-            pos++;
-        Cursor = pos;
-        return true;
-    }
-
-    public bool DeleteWordBackward()
-    {
-        if (Cursor <= 0)
-            return false;
-        int end = Cursor;
-        MoveWordLeft();
-        _sb.Remove(Cursor, end - Cursor);
-        return true;
-    }
-
-    public bool DeleteToStart()
-    {
-        if (Cursor <= 0)
-            return false;
-        _sb.Remove(0, Cursor);
-        Cursor = 0;
-        return true;
-    }
-
-    public bool DeleteToEnd()
-    {
-        if (Cursor >= _sb.Length)
-            return false;
-        _sb.Remove(Cursor, _sb.Length - Cursor);
-        return true;
-    }
-
     public void ReplaceRange(int startIndex, int length, string replacement)
     {
-        int clampedStart = Math.Clamp(startIndex, 0, _sb.Length);
-        int end = clampedStart + Math.Clamp(length, 0, _sb.Length - clampedStart);
-        clampedStart = BoundaryAtOrBefore(clampedStart);
-        end = length <= 0 ? clampedStart : SplitsPair(end) ? end + 1 : end;
-        _sb.Remove(clampedStart, end - clampedStart);
-        _sb.Insert(clampedStart, replacement);
-        Cursor = clampedStart + replacement.Length;
+        int start = Math.Clamp(startIndex, 0, Length);
+        int end = start + Math.Clamp(length, 0, Length - start);
+        start = BoundaryAtOrBefore(start);
+        end = length <= 0 ? start : SplitsPair(end) ? end + 1 : end;
+        _sb.Remove(start, end - start).Insert(start, replacement);
+        _text = null;
+        Cursor = start + replacement.Length;
+        Anchor = null;
     }
-
-    private bool SplitsPair(int index) => index > 0 && index < Length
-        && char.IsSurrogatePair(_sb[index - 1], _sb[index]);
-
+    private bool SplitsPair(int index) => index > 0 && index < Length && char.IsSurrogatePair(_sb[index - 1], _sb[index]);
     private int BoundaryAtOrBefore(int index) => SplitsPair(index) ? index - 1 : index;
     private int NextBoundary(int index) => SplitsPair(index + 1) ? index + 2 : index + 1;
-
-    private static bool IsWordSeparator(char c) =>
-        char.IsWhiteSpace(c) || c is '\\' or '/' or '.' or '-' or '_' or '=' or ':' or ';' or '|' or '(' or ')' or '"' or '\'';
+    private static bool IsWordSeparator(char c) => char.IsWhiteSpace(c) || c is '\\' or '/' or '.' or '-' or '_' or '=' or ':' or ';' or '|' or '(' or ')' or '"' or '\'';
 }

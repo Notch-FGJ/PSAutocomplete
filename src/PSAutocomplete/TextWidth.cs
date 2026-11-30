@@ -23,6 +23,24 @@ internal static class TextWidth
         return 1;
     }
 
+    public static int CellWidth(Rune rune, int column) => rune.Value == '\t' ? 4 - column % 4
+        : Rune.IsControl(rune) ? 1 : GetRuneWidth(rune);
+
+    public static int ColumnAfter(ReadOnlySpan<char> text, int column)
+    {
+        foreach (Rune rune in text.EnumerateRunes()) column += CellWidth(rune, column);
+        return column;
+    }
+
+    public static string SingleLine(string text)
+    {
+        if (!text.Any(char.IsControl)) return text;
+        var result = new StringBuilder();
+        foreach (char c in text.ReplaceLineEndings("\n"))
+            result.Append(c == '\n' ? " ↵ " : c == '\t' ? " " : char.IsControl(c) ? "�" : c.ToString());
+        return result.ToString();
+    }
+
     public static int GetDisplayWidth(ReadOnlySpan<char> text)
     {
         int width = 0;

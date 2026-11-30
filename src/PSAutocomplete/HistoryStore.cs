@@ -21,13 +21,11 @@ internal sealed class HistoryStore
         return Path.Combine(local, "PSAutocomplete", "history.jsonl");
     }
 
-    // One JSON string per line preserves whitespace and literal backticks. The
-    // single-line editor never offers a flattened version of a multiline command.
-    private static bool CanRecall(string? text) => !string.IsNullOrWhiteSpace(text) && !text.Contains('\r') && !text.Contains('\n');
-
+    // JSONL separates commands, not logical lines. LF is the editor's newline.
     public void Add(string command)
     {
-        if (!CanRecall(command)) return;
+        if (string.IsNullOrWhiteSpace(command)) return;
+        command = LineBuffer.NormalizeNewlines(command);
 
         lock (_lock)
         {
@@ -50,9 +48,22 @@ internal sealed class HistoryStore
         }
     }
 
+    // Arrow recall walks the whole retained history, not the capped, case-insensitive panel.
+    public IReadOnlyList<string> RecallNewestFirst()
+    {
+        lock (_lock)
+        {
+            var items = new List<string>(_entries.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = _entries.Count - 1; i >= 0; i--)
+                if (seen.Add(_entries[i])) items.Add(_entries[i]);
+            return items;
+        }
+    }
+
     public List<string> Search(string query, int maxCount = 80)
     {
-        string needle = query.Trim();
+        string needle = query; // Spaces and line breaks typed into a live filter are significant.
         var prefixMatches = new List<string>();
         var substringMatches = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -106,7 +117,7 @@ internal sealed class HistoryStore
                 try
                 {
                     string? entry = JsonSerializer.Deserialize<string>(line);
-                    if (CanRecall(entry)) _entries.Add(entry!);
+                    if (!string.IsNullOrWhiteSpace(entry)) _entries.Add(LineBuffer.NormalizeNewlines(entry));
                 }
                 catch (JsonException) { } // Skip a malformed record, not the remainder of the file.
             }

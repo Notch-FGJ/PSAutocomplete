@@ -1,5 +1,6 @@
 ﻿# Isolated PowerShell 7 host for the PSAutocomplete POC.
 # Launched via Start-Poc.ps1 with `pwsh -NoLogo -NoProfile -NoExit -File Host.ps1`.
+param([switch]$VtInput)
 $ErrorActionPreference = 'Stop'
 
 # Ensure UTF-8 I/O so native CLI completion generators (e.g. fd) and Unicode UI glyphs never garble under -NoProfile.
@@ -61,10 +62,12 @@ function global:prompt {
 }
 
 # Replace the host line reader directly instead of hooking inside PSReadLine.
-function global:PSConsoleHostReadLine {
-    [PSAutocomplete.Reader]::ReadLine()
+if ($VtInput) {
+    function global:PSConsoleHostReadLine { [PSAutocomplete.Reader]::ReadLine($true) }
+} else {
+    function global:PSConsoleHostReadLine { [PSAutocomplete.Reader]::ReadLine() }
 }
 
 $extra = if ($loadedCompleters.Count -gt 0) { $loadedCompleters -join ', ' } else { 'none' }
 Write-Host "`e[38;2;180;190;254mPSAutocomplete POC ready`e[0m `e[38;2;166;173;200m(native engine + $extra)`e[0m"
-Write-Host "`e[38;2;108;112;134mKeys: type for live grid · ↓/Tab select & live-fill · ↑/Ctrl+R history · Tab/Enter confirm · Esc undo · exit to quit`e[0m"
+Write-Host "`e[38;2;108;112;134mKeys: type for live grid · ↓/Tab select & live-fill · ↑ recall on empty · Ctrl+R search · Tab/Enter confirm · Esc undo · exit to quit`e[0m"

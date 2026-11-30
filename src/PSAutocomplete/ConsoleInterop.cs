@@ -21,6 +21,7 @@ internal struct KeyEventRecord
     [FieldOffset(12)] public uint dwControlKeyState;
 
     public readonly bool Ctrl => (dwControlKeyState & (ConsoleModeScope.LeftCtrlPressed | ConsoleModeScope.RightCtrlPressed)) != 0;
+    public readonly bool Shift => (dwControlKeyState & ConsoleModeScope.ShiftPressed) != 0;
     public readonly bool Alt => (dwControlKeyState & (ConsoleModeScope.LeftAltPressed | ConsoleModeScope.RightAltPressed)) != 0;
     public readonly bool IsCtrl(char letter) => Ctrl && !Alt && (wVirtualKeyCode == letter || UnicodeChar == letter - '@');
     public readonly bool MayEndLine => bKeyDown != 0 && (wVirtualKeyCode == 0x0D || IsCtrl('C') || IsCtrl('D'));
@@ -92,27 +93,39 @@ internal sealed class ConsoleModeScope : IDisposable
         bool bWaitAll,
         uint dwMilliseconds);
 
-    public ConsoleModeScope()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
+    private bool _bracketed;
+    public ConsoleModeScope() : this(false) { }
 
+    public ConsoleModeScope(bool vtInput)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows console required");
         _inHandle = GetStdHandle(StdInputHandle);
         _outHandle = GetStdHandle(StdOutputHandle);
-
-        if (_inHandle != nint.Zero && GetConsoleMode(_inHandle, out _origInMode))
+        try
         {
-            _hasInMode = true;
-            uint rawIn = (_origInMode & ~(EnableProcessedInput | EnableLineInput | EnableEchoInput | EnableVirtualTerminalInput))
-                         | EnableWindowInput;
-            SetConsoleMode(_inHandle, rawIn);
+            if (_inHandle != 0 && GetConsoleMode(_inHandle, out _origInMode))
+            {
+                _hasInMode = true;
+                uint raw = (_origInMode & ~(EnableProcessedInput | EnableLineInput | EnableEchoInput | EnableVirtualTerminalInput)) | EnableWindowInput;
+                if (!SetConsoleMode(_inHandle, vtInput ? raw | EnableVirtualTerminalInput : raw))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (_outHandle != 0 && GetConsoleMode(_outHandle, out _origOutMode))
+            {
+                _hasOutMode = true;
+                // Delay autowrap; drawing uses explicit row positions and CRLF.
+                if (!SetConsoleMode(_outHandle, _origOutMode | EnableVirtualTerminalProcessing | 0x0008) &&
+                    !SetConsoleMode(_outHandle, _origOutMode | EnableVirtualTerminalProcessing))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (vtInput)
+            {
+                if (!_hasInMode || !_hasOutMode) throw new InvalidOperationException("VT paste requires an interactive console");
+                _bracketed = true;
+                Console.Write("\x1b[?2004h");
+            }
         }
-
-        if (_outHandle != nint.Zero && GetConsoleMode(_outHandle, out _origOutMode))
-        {
-            _hasOutMode = true;
-            SetConsoleMode(_outHandle, _origOutMode | EnableVirtualTerminalProcessing);
-        }
+        catch { Dispose(); throw; }
     }
 
     public int WaitForInputOrWake(nint wakeEventHandle, uint timeoutMs = 100)
@@ -141,7 +154,7 @@ internal sealed class ConsoleModeScope : IDisposable
 
         if (!PeekConsoleInputW(_inHandle, buffer, (uint)buffer.Length, out uint peeked))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        int count = ReadablePrefix(buffer.AsSpan(0, (int)peeked));
+        int count = ReadablePrefix(buffer.AsSpan(0, (int)peeked), _bracketed);
         if (count == 0)
             return 0;
         if (!ReadConsoleInputW(_inHandle, buffer, (uint)count, out uint read))
@@ -149,11 +162,16 @@ internal sealed class ConsoleModeScope : IDisposable
         return (int)read;
     }
 
-    internal static int ReadablePrefix(ReadOnlySpan<InputRecord> records)
+    internal static int ReadablePrefix(ReadOnlySpan<InputRecord> records, bool vt = false)
     {
         for (int i = 0; i < records.Length; i++)
-            if (records[i].EventType == KeyEventType && records[i].KeyEvent.MayEndLine)
-                return i + 1;
+        {
+            var key = records[i].KeyEvent;
+            if (records[i].EventType != KeyEventType || key.bKeyDown == 0) continue;
+            // Include the last unit of *any* supported VT report that might submit/cancel.
+            // A false positive just shortens this batch; a false negative eats type-ahead.
+            if (key.MayEndLine || (vt && key.UnicodeChar is '\r' or '\x03' or '\x04' or 'u' or '~' or 'M')) return i + 1;
+        }
         return records.Length;
     }
 
@@ -169,9 +187,11 @@ internal sealed class ConsoleModeScope : IDisposable
             return;
         _disposed = true;
 
-        if (_hasInMode)
-            SetConsoleMode(_inHandle, _origInMode);
-        if (_hasOutMode)
-            SetConsoleMode(_outHandle, _origOutMode);
+        try { if (_bracketed) Console.Write("\x1b[?2004l"); }
+        finally
+        {
+            if (_hasInMode) SetConsoleMode(_inHandle, _origInMode);
+            if (_hasOutMode) SetConsoleMode(_outHandle, _origOutMode);
+        }
     }
 }

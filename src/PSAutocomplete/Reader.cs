@@ -6,22 +6,25 @@ public static class Reader
 {
     private static readonly Lazy<HistoryStore> SharedHistory = new(() => new HistoryStore());
 
-    public static string ReadLine()
+    public static string ReadLine() => ReadLine(false);
+
+    public static string ReadLine(bool vtInput)
     {
         if (Console.IsInputRedirected || Console.IsOutputRedirected)
             return Console.ReadLine() ?? string.Empty;
 
-        return ReadInteractiveLine(SharedHistory.Value);
+        return ReadInteractiveLine(SharedHistory.Value, vtInput);
     }
 
-    internal static string ReadInteractiveLine(HistoryStore history)
+    internal static string ReadInteractiveLine(HistoryStore history, bool vtInput = false, ITextClipboard? clipboard = null)
     {
-        using var console = new ConsoleModeScope();
+        using var console = new ConsoleModeScope(vtInput);
         using var engine = new CompletionEngine();
         using var wake = new AutoResetEvent(false);
         var renderer = new TerminalRenderer();
         renderer.CaptureOrigin();
-        var editor = new LineEditor(history);
+        var editor = new LineEditor(history, clipboard ?? WindowsClipboard.Instance);
+        var vt = vtInput ? new VtInputDecoder(editor) : null;
         CompletionSnapshot? latest = null;
         ExceptionDispatchInfo? inputError = null;
 
@@ -37,15 +40,20 @@ public static class Reader
                         dirty |= editor.Apply(snap);
                     if (dirty) renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion);
                     dirty = false;
-                    if (console.WaitForInputOrWake(wake.SafeWaitHandle.DangerousGetHandle(), 80) != 0)
+                    int ready = console.WaitForInputOrWake(wake.SafeWaitHandle.DangerousGetHandle(), (uint)(vt?.WaitMilliseconds ?? 80));
+                    if (ready != 0)
+                    {
+                        if (ready < 0 && vt is not null) dirty |= vt.FinishLoneEscape();
                         continue;
+                    }
                     int count = console.DrainConsoleEvents(records);
                     for (int i = 0; i < count; i++)
                     {
                         ref var rec = ref records[i];
                         if (rec.EventType == ConsoleModeScope.WindowBufferSizeEventType) dirty = true;
                         if (rec.EventType != ConsoleModeScope.KeyEventType) continue;
-                        dirty |= editor.HandleKey(rec.KeyEvent, out ushort remaining);
+                        ushort remaining;
+                        dirty |= vt is null ? editor.HandleKey(rec.KeyEvent, out remaining) : vt.Feed(rec.KeyEvent, out remaining);
                         if (remaining > 0) ConsoleModeScope.CarryBoundaryRepeat(rec, remaining);
                         if (editor.Finished) break;
                     }
@@ -54,7 +62,7 @@ public static class Reader
                 if (editor.Finished)
                 {
                     renderer.FinalizeLine(editor.Buffer, writeNewLine: !editor.Canceled);
-                    if (editor.Canceled) Console.Write("\x1b[38;2;243;139;168m^C\x1b[0m\n");
+                    if (editor.Canceled) Console.Write("\x1b[38;2;243;139;168m^C\x1b[0m\r\n");
                 }
             }
             catch (Exception ex) { inputError = ExceptionDispatchInfo.Capture(ex); }

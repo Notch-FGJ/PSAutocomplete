@@ -54,12 +54,27 @@ def main():
         expect('P1A_PROVIDER_ENTERED')
         proc.write('\x03ok\r')  # Ctrl+C and type-ahead for the next prompt, also in one write.
         expect('P1A_THIRD_READY')
+        expect('P1B_WIN_READY')
+        proc.write('one two\x08😀\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_\x16\r')
+        expect('P1B_VT_READY')
+        expect('\x1b[?2004h')  # Wait until this reader actually owns VT input.
+        proc.write('\x1b[200~Write-Output first # comment\r\nWrite-Output second\x1b[201~')
+        proc.write('\x1a\x19\rhost-tail\r')  # Undo/redo paste, then submit; cooked host owns tail.
+        expect('\x1b[?2004l')
+        expect('P1B_RECALL_READY')
+        expect('\x1b[?2004h')
+        proc.write('Write-Out\x12put\x1b[B\r\r')  # Filter, select, confirm, submit.
+        for mode in ('False', 'True'):
+            expect('P1B_ARROW_' + mode)
+            if mode == 'True':
+                expect('\x1b[?2004h')
+            proc.write('no-hit\x12\x15\x1b[A\x1b[A\x1b[B\r')  # Clear search; older/older/newer; single Enter.
         expect('P1A_CONSOLE_PASS')
         exit_code = Queue()
         Thread(target=lambda: exit_code.put(proc.wait()), daemon=True).start()
         if exit_code.get(timeout=6) != 0:
             raise RuntimeError('Private pwsh did not exit successfully')
-        print('PASS real Windows ConPTY: Unicode, OS type-ahead, Ctrl+C during native completion, next prompt, history')
+        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; both paths close empty search and recall inline')
     finally:
         proc.close(force=True)
 

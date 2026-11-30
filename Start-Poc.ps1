@@ -1,6 +1,7 @@
 param(
     [switch]$Rebuild,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$VtInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,4 +28,6 @@ if ($needsBuild -and -not $NoBuild) {
     }
 }
 
-& $pwshCmd.Source -NoLogo -NoProfile -NoExit -File $hostScript
+$hostArgs = @('-NoLogo', '-NoProfile', '-NoExit', '-File', $hostScript)
+if ($VtInput) { $hostArgs += '-VtInput' }
+& $pwshCmd.Source @hostArgs

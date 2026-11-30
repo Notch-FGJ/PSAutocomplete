@@ -86,27 +86,11 @@ internal sealed class MenuState
         ScrollTopRow = 0;
     }
 
-    public void EnterHistory(IReadOnlyList<string> matches, bool selectFirst = true)
+    public void ShowHistory(IReadOnlyList<string> matches)
     {
         HistoryItems = matches;
         Mode = MenuMode.HistoryList;
-        SelectedIndex = (selectFirst && matches.Count > 0) ? 0 : -1;
-        ScrollTopRow = 0;
-    }
-
-    public void RefreshHistory(IReadOnlyList<string> matches)
-    {
-        HistoryItems = matches;
-        if (matches.Count == 0)
-        {
-            SelectedIndex = -1;
-            ScrollTopRow = 0;
-        }
-        else
-        {
-            SelectedIndex = 0;
-            ScrollTopRow = 0;
-        }
+        ClearSelection();
     }
 
     public bool EnterCompletionSelection()

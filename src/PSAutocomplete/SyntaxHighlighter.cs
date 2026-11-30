@@ -1,12 +1,10 @@
 using System.Management.Automation.Language;
-using System.Text;
 
 namespace PSAutocomplete;
 
-internal static class SyntaxHighlighter
+internal sealed class SyntaxHighlighter
 {
     // Catppuccin Mocha foreground ANSI sequences
-    private const string Reset = "\x1b[0m";
     private const string TextColor = "\x1b[38;2;205;214;244m";      // #cdd6f4
     private const string BlueColor = "\x1b[38;2;137;180;250m";      // #89b4fa (command)
     private const string PeachColor = "\x1b[38;2;250;179;135m";     // #fab387 (parameter / number)
@@ -16,79 +14,31 @@ internal static class SyntaxHighlighter
     private const string Overlay0Color = "\x1b[38;2;108;112;134m";  // #6c7086 (comment)
     private const string RedColor = "\x1b[38;2;243;139;168m";       // #f38ba8 (error)
 
-    public static string Highlight(string input)
-    {
-        if (string.IsNullOrEmpty(input))
-            return string.Empty;
+    private readonly List<(int Start, int End, string Color)> _spans = [];
 
+    public SyntaxHighlighter(string input)
+    {
+        // Large literal pastes remain editable without running the parser on the input thread.
+        if (input.Length is 0 or > 65536) return;
         try
         {
             Parser.ParseInput(input, out Token[] tokens, out ParseError[] errors);
-            if (tokens is null || tokens.Length == 0)
-                return TextColor + input + Reset;
-
-            var errorSpans = new List<(int Start, int End)>();
-            if (errors is not null)
+            foreach (var token in tokens)
             {
-                foreach (ParseError err in errors)
-                {
-                    int s = Math.Clamp(err.Extent.StartOffset, 0, input.Length);
-                    int e = Math.Clamp(err.Extent.EndOffset, s, input.Length);
-                    if (e > s)
-                        errorSpans.Add((s, e));
-                }
+                if (token.Kind == TokenKind.EndOfInput) break;
+                int start = token.Extent.StartOffset, end = token.Extent.EndOffset;
+                bool error = errors.Any(e => start < e.Extent.EndOffset && end > e.Extent.StartOffset);
+                if (end > start) _spans.Add((start, end, error ? RedColor : GetTokenColor(token)));
             }
-
-            var sb = new StringBuilder(input.Length + 64);
-            int pos = 0;
-
-            foreach (Token token in tokens)
-            {
-                if (token.Kind == TokenKind.EndOfInput)
-                    break;
-
-                int start = Math.Clamp(token.Extent.StartOffset, pos, input.Length);
-                int end = Math.Clamp(token.Extent.EndOffset, start, input.Length);
-
-                if (start > pos)
-                {
-                    sb.Append(TextColor);
-                    sb.Append(input, pos, start - pos);
-                }
-
-                if (end > start)
-                {
-                    bool hasError = IsInsideError(start, end, errorSpans);
-                    sb.Append(hasError ? RedColor : GetTokenColor(token));
-                    sb.Append(input, start, end - start);
-                }
-
-                pos = end;
-            }
-
-            if (pos < input.Length)
-            {
-                sb.Append(TextColor);
-                sb.Append(input, pos, input.Length - pos);
-            }
-
-            sb.Append(Reset);
-            return sb.ToString();
         }
-        catch
-        {
-            return TextColor + input + Reset;
-        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { _spans.Clear(); }
     }
 
-    private static bool IsInsideError(int start, int end, List<(int Start, int End)> errorSpans)
+    // The renderer visits source offsets in ascending order, even for a clipped viewport.
+    public string At(int offset, ref int index)
     {
-        foreach (var (s, e) in errorSpans)
-        {
-            if (start < e && end > s)
-                return true;
-        }
-        return false;
+        while (index < _spans.Count && _spans[index].End <= offset) index++;
+        return index < _spans.Count && _spans[index].Start <= offset ? _spans[index].Color : TextColor;
     }
 
     private static string GetTokenColor(Token token)

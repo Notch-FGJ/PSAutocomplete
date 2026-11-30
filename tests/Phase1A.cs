@@ -6,34 +6,34 @@ namespace PSAutocomplete.Tests;
 // Runs inside pwsh so native integration uses the host's real SMA assembly/runspace.
 public static class Phase1A
 {
-    private const int Tab = 9, Enter = 13, Esc = 27, Left = 37, Up = 38, Right = 39, Down = 40;
+    internal const int Tab = 9, Enter = 13, Esc = 27, Left = 37, Up = 38, Right = 39, Down = 40;
 
-    private static void Check(bool ok, string message)
+    internal static void Check(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
     }
 
-    private static KeyEventRecord Key(int vk, char ch = '\0', bool ctrl = false, bool down = true, ushort repeat = 1) =>
+    internal static KeyEventRecord Key(int vk, char ch = '\0', bool ctrl = false, bool down = true, ushort repeat = 1, bool shift = false) =>
         new() { bKeyDown = down ? 1 : 0, wVirtualKeyCode = (ushort)vk, UnicodeChar = ch,
-                dwControlKeyState = ctrl ? ConsoleModeScope.LeftCtrlPressed : 0, wRepeatCount = repeat };
-    private static void Press(LineEditor e, int vk, bool ctrl = false) => e.HandleKey(Key(vk, ctrl: ctrl), out _);
-    private static void Type(LineEditor e, string text)
+                dwControlKeyState = (ctrl ? ConsoleModeScope.LeftCtrlPressed : 0) | (shift ? ConsoleModeScope.ShiftPressed : 0), wRepeatCount = repeat };
+    internal static void Press(LineEditor e, int vk, bool ctrl = false, bool shift = false) => e.HandleKey(Key(vk, ctrl: ctrl, shift: shift), out _);
+    internal static void Type(LineEditor e, string text)
     {
         foreach (char ch in text) e.HandleKey(Key(0, ch), out _);
     }
-    private static LineEditor Editor(HistoryStore history, string text)
+    internal static LineEditor Editor(HistoryStore history, string text)
     {
         var e = new LineEditor(history); Type(e, text); return e;
     }
 
-    private static CompletionSnapshot Pending(LineEditor e, params string[] values)
+    internal static CompletionSnapshot Pending(LineEditor e, params string[] values)
     {
         CompletionSnapshot? snap = null;
         e.FlushRequest((text, cursor, rev, _) => snap = new(rev, text, cursor, 0, text.Length,
             values.Select(v => new CompletionItem(v, v, v, CompletionResultType.Command)).ToArray()));
         return snap ?? throw new InvalidOperationException("Expected a pending request");
     }
-    private static void State(LineEditor e, string text, bool selected = false, int? cursor = null) =>
+    internal static void State(LineEditor e, string text, bool selected = false, int? cursor = null) =>
         Check(!e.Finished && e.Buffer.Text == text && e.Menu.HasSelection == selected && e.Buffer.Cursor == (cursor ?? text.Length),
             $"Expected editing '{text}' at {cursor ?? text.Length} selected={selected}; got '{e.Buffer.Text}' at {e.Buffer.Cursor}, {e.Menu.Mode}:{e.Menu.SelectedIndex}, submitted='{e.SubmittedLine}'");
 
@@ -92,14 +92,30 @@ public static class Phase1A
             Run("History switch/undo/confirm and left-arrow takeover", () =>
             {
                 h.Add("run old"); h.Add("run recent"); var e = Editor(h, "run"); var q = Pending(e, "runner"); e.Apply(q);
-                Press(e, Down); Press(e, 'R', true); State(e, "run recent", true);
+                Press(e, Down); Press(e, 'R', true); State(e, "run"); Press(e, Down); State(e, "run recent", true);
                 Press(e, Down); State(e, "run old", true); Press(e, Esc); State(e, "run");
                 Check(e.Menu.Mode == MenuMode.CompletionGrid, "previous grid not restored");
-                Press(e, Up); Press(e, Up); State(e, "run"); Press(e, Up); Press(e, Left); Type(e, "!"); State(e, "run recen!t", cursor: 10);
+                Press(e, Up); Press(e, Down); Press(e, Up); State(e, "run"); Press(e, Up); Press(e, Down); Press(e, Left); Type(e, "!"); State(e, "run recen!t", cursor: 10);
                 var other = Editor(h, "run"); Press(other, 'R', true); var waiting = Pending(other, "runner");
                 Check(waiting.InputText == "run" && other.Apply(waiting), "history preview changed pending request base");
-                State(other, "run recent", true); Press(other, Enter); State(other, "run recent");
+                State(other, "run"); Press(other, Down); State(other, "run recent", true); Press(other, Enter); State(other, "run recent");
                 Press(other, Enter); Check(other.SubmittedLine == "run recent", "history confirmation submitted wrong text");
+            });
+            Run("History filtering and explicit preview branches", () =>
+            {
+                foreach (string line in new[] { "hello", "hello2", "hello23" }) h.Add(line);
+                var e = Editor(h, "hello"); var late = Pending(e, "old"); Press(e, 'R', true); State(e, "hello");
+                Check(e.Menu.HistoryItems.SequenceEqual(new[] { "hello23", "hello2", "hello" }), "wrong history order");
+                Type(e, "2"); State(e, "hello2");
+                Check(e.Menu.HistoryItems.SequenceEqual(new[] { "hello23", "hello2" }) && !e.Apply(late), "history query lost to stale native results");
+                e.FlushRequest((_, _, _, _) => throw new InvalidOperationException("requested native completion during filtering"));
+                Press(e, Down); State(e, "hello23", true); Press(e, Esc); State(e, "hello2");
+                Press(e, 8); Press(e, 'R', true); Press(e, Down); State(e, "hello23", true);
+                Press(e, Esc); State(e, "hello"); Press(e, 'R', true); Press(e, Down); Type(e, "X"); State(e, "hello23X");
+                Check(e.Menu.Mode == MenuMode.HistoryList && e.Menu.HistoryItems.Count == 0, "zero matches must stay in history");
+                Press(e, 8); State(e, "hello23"); Check(e.Menu.HistoryItems.Count == 1, "backspace did not refilter");
+                Type(e, "X"); Press(e, Esc); State(e, "hello23X"); Check(e.Menu.Mode != MenuMode.HistoryList, "Esc did not leave history");
+                Press(e, 'R', true); Press(e, Enter); Check(e.SubmittedLine == "hello23X", "unselected Enter did not submit query");
             });
             Run("Dismiss/cancel, pending navigation then typing, empty Ctrl+D", () =>
             {
@@ -145,13 +161,13 @@ public static class Phase1A
                 Check(third.SubmittedLine == "two", "lost input after Enter");
                 foreach (char c in "CD") Check(ConsoleModeScope.ReadablePrefix([Rec(Key(c, ctrl:true)), batch[0]]) == 1, "read past Ctrl+" + c);
             });
-            Run("Isolated single-line history, exact whitespace/backticks, no flattened multiline", () =>
+            Run("Isolated history, exact whitespace/backticks and multiline records", () =>
             {
                 Check(HistoryStore.GetDefaultHistoryPath() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl"), "unexpected default history");
                 const string exact = "  echo `literal`  "; h.Add(exact); h.Add("first # note\nsecond");
                 File.AppendAllText(file, JsonSerializer.Serialize("first # note\r\nsecond") + "\ninvalid json\n");
                 var reload = new HistoryStore(file); Check(reload.Search("literal").Single() == exact, "changed command text");
-                Check(reload.Search("first").Count == 0 && reload.Search("second").Count == 0, "offered a multiline fragment");
+                Check(reload.Search("first").Single() == "first # note\nsecond" && reload.Search("second").Single() == "first # note\nsecond", "offered a flattened command or a fragment");
             });
             return passed.ToArray();
         }

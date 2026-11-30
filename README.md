@@ -1,14 +1,14 @@
 # PSAutocomplete
 
-运行在 Windows `pwsh` 进程内的实时补全与单行编辑 PoC。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
+运行在 Windows `pwsh` 进程内的实时补全与行编辑 PoC。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
 
-**当前实现：Phase 1A（单行输入正确性）。** 保留独立输入/绘制线程和当前 Runspace 上的原生补全。网格预览、确认、接管编辑和历史切换沿用 PoC 交互；历史改为项目独立存储。第 4 节列出回归覆盖和人工验收步骤。
+**当前实现：Phase 1B（历史筛选与行编辑）。** 默认延用已验收的 Win32 输入、实时预览和两步确认。历史列表可以边打字边筛，不再自动填入首项；编辑器支持多行、选区、按词删除和撤销。需要终端发起的多行粘贴时，可显式启用 VT 输入。
 
 | 已验证环境 | 证据范围 |
 | :--- | :--- |
 | Windows / PowerShell 7.7.0 / WezTerm（原 PoC 交互记录） | 实时网格、方向键预览、原位编辑与历史切换。 |
 | Windows / PowerShell 7.6.7 / .NET 10.0.13 | Release 构建、编辑状态机回放、原生命令名和 `uv`、`fd`、`rg`、`dotnet` 五组补全探针，以及成功/异常/取消后的退出码。 |
-| 同机独立 Windows ConPTY（固定输入驱动） | 连续中文与 emoji、Enter 后的数据留给另一个控制台读取者、慢补全中 Ctrl+C 后继续输入。输入法候选窗和终端显示手感由人工验收。 |
+| 同机独立 Windows ConPTY（固定输入驱动） | Win32：中文与 emoji、跨提示符输入、取消、修饰键和多行编辑。VT：括号粘贴、撤销/重做、多行历史回放，提交后由另一个控制台读取者取走尾随输入。真实输入法、系统剪贴板和终端显示手感由人工验收。 |
 
 ---
 
@@ -66,21 +66,33 @@ PSAutocomplete/
     ├── TerminalRenderer.cs        # Catppuccin Mocha 着色、VT 同步输出绘制、底部滚屏锚点修正、Tooltip 底栏
     ├── MenuState.cs               # 单区切换状态机 (Hidden / CompletionGrid / HistoryList)、网格行列与翻页滚动
     ├── SyntaxHighlighter.cs       # 基于无 Runspace 依赖的 Parser.ParseInput 提供实时语法高亮
-    ├── LineBuffer.cs              # 单行缓冲区与基础光标/删词操作
+    ├── LineBuffer.cs              # 多行文本、光标、选区和按词编辑
+    ├── EditJournal.cs             # 有界撤销/重做，菜单导航不产生文本编辑记录
+    ├── InputLayout.cs             # 文本偏移与物理行列映射、选区绘制
+    ├── WindowsClipboard.cs        # 用户显式请求的 Unicode 文本复制/粘贴
+    ├── VtInputDecoder.cs          # 可选 VT 键盘及括号粘贴分帧，共用同一编辑状态机
     ├── TextWidth.cs               # 按 Rune 计算列宽（含 CJK 双宽）、截断与对齐
-    └── HistoryStore.cs            # 独立的单行 JSONL 历史，支持前缀/子串过滤
+    └── HistoryStore.cs            # 独立 JSONL 历史，一条命令（含多行）占一条记录
 ```
 
 ### 快速启动与诊断
 
 从仓库根目录运行。输入层依赖 Win32 控制台，脚本启动 `pwsh.exe`；从源码构建需要支持 `net10.0` 的 SDK（如 .NET 10 SDK），加载 DLL 则取决于 **`pwsh` 自身的运行时**。[微软的版本对照表](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-support-lifecycle#powershell-end-of-support-dates)列出 PowerShell 7.4 / 7.5 / 7.6 分别使用 .NET 8 / 9 / 10，不能从编译期引用推断整个 7.x 都兼容。
 
-> **历史文件：** PoC 只读写 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改日常 PSReadLine 历史。第一次使用时历史为空。每条非空单行命令以 JSON 字符串保存，保留首尾空白和反引号；多行记录跳过。尚无敏感命令过滤，请勿输入不希望落盘的内容。
+> **历史文件：** PoC 只读写 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改日常 PSReadLine 历史。第一次使用时历史为空。每条非空命令以一个 JSON 字符串保存；CRLF/CR 统一为 LF，保留空行、首尾空白和反引号。原单行记录无需迁移。尚无敏感命令过滤，请勿输入不希望落盘的内容。
 
 ```powershell
 .\Start-Poc.ps1           # 必要时构建，启动独立 pwsh；输入 exit 退出
 .\Start-Poc.ps1 -Rebuild  # 强制重新编译并启动
+.\Start-Poc.ps1 -VtInput  # 可选：让支持 Bracketed Paste 的终端安全发送整段文本
 ```
+
+| 输入方式 | 换行与粘贴 |
+| :--- | :--- |
+| 默认 Win32 | 保留真实虚拟键码和修饰键。用 `Shift+Enter` / `Ctrl+J` 换行；发给编辑器的 `Ctrl+V` 从剪贴板一次性插入，不执行。 |
+| `-VtInput` | 只在读行期间启用 Bracketed Paste。支持该协议的终端可用自己的粘贴快捷键，一整段（含换行）只产生一次编辑。稳定的换行键是 `Ctrl+J`（LF）。实测 Win32 按键报告经 ConPTY 转成 VT 时，`Ctrl+Enter` 也发 LF，`Shift+Enter` 发普通回车 CR（确认或提交）。若终端直接发送独立的 Shift+Enter 报告（如 CSI `13;2u`），仍会插入换行。 |
+
+**终端粘贴与编辑器读取剪贴板是两条路径。** 默认 Win32 读法下 ConPTY 会去掉括号标记，终端粘贴像连续键入：例如粘入 `Write-Output two`，按一次 Ctrl+Z 只撤回 `two`，前面的命令和空格保留。终端粘贴多行还可能等同于逐行按 Enter。发给编辑器的 Ctrl+V 和 VT 括号粘贴都有整段边界，各可一次撤回。PoC 不用输入速度猜测粘贴。VT 路径不请求 Win32 键盘报告，以免把已入队的编码串留给接下来的控制台程序。
 
 在 PoC 会话中可运行以下探针。`Host.ps1` 在找到相应 CLI 时注册实验补全器；输出为各输入的原生匹配数和探针耗时，不含键盘或终端绘制耗时。
 
@@ -95,11 +107,11 @@ PSAutocomplete/
 ### 3.1 交互与键位模型（均应支持配置覆盖）
 
 - **默认实时行为**：
-  - 键入字符时下方实时展示多列平铺补全网格；
+  - 在普通编辑状态键入字符时，下方实时展示多列平铺补全网格；在历史状态则筛选历史；
   - 方向键移动选择候选项（补全或历史）时，**实时预览填入命令行**，同时保存进入选择前的原始输入基准；
   - **随时无缝接手编辑**：预览填入后，直接打字、敲空格、退格、删词或在历史模式下左右移动光标，直接保留当前已填入内容继续编辑；
   - **确认与执行分离**：有选中项时 `Tab` 与 `Enter` 均确认填入并继续编辑；无选中项时 `Enter` 提交执行；
-  - **一键撤销与切换**：`Esc` 撤销预览并还原进入选择前的原始输入；支持历史与补全列表的顺滑互切（如 `↑` / `Ctrl+R` / `Esc`）。
+  - **撤销预览**：`Esc` 恢复手动选择前的查询及光标；直接编辑后已接管当前行，Esc 退出历史只关闭面板，不撤销已输入的字符。
 - **可配置项规划**：
   - `EnterBehaviorWhenSelected`: `Confirm`（默认，同 `Tab`）| `ConfirmAndExecute` | `ExecuteHistoryOnly`
   - `LiveInsertOnNavigate`: `true`（默认）| `false`
@@ -109,7 +121,7 @@ PSAutocomplete/
 ### 3.2 面板排版与外观（可配置）
 
 - **布局模式 (`LayoutMode`)**：
-  - `SinglePaneSwitch`：默认平铺补全网格，按 `↑` / `Ctrl+R` 切换至历史列表（当前 PoC 默认）；
+  - `SinglePaneSwitch`：默认平铺补全网格，`Ctrl+R` 切换到历史列表；普通单行非空时也可按 `↑`，空行的 `↑` 则直接回溯（当前 PoC 默认）；
   - `StackedSections`：上方紧凑历史 + 下方平铺补全网格同屏展示（更贴近经典 `zsh-autocomplete`）；
   - 可配置最大显示行数、单列最大宽度、最大列数、是否显示底部 Tooltip 说明栏与顶部快捷键提示栏。
 - **主题与符号 (`Theme` / `GlyphMode`)**：
@@ -145,41 +157,42 @@ PSAutocomplete/
 
 ---
 
-## 4. Phase 1A：新增能力与验证
+## 4. 当前能力与阶段验收
 
-| 能力 | 可观察行为 |
+### Phase 1B 的交互约定
+
+| 操作 | 结果 |
 | :--- | :--- |
-| 快打时安全预览 | 文本、光标和版本均匹配才可选取或确认。旧网格刷新时保持可见但不可选；Esc 关闭菜单后，迟到的结果不会重新打开它。 |
-| 跨提示符不吞输入 | [控制台批读](src/PSAutocomplete/ConsoleInterop.cs)先查看队列，只取到可能结束当前行的按键。Enter 或 Ctrl+C 后的普通按键仍在系统队列中；一个按键记录内多出来的 Enter 重复次数留给下一次读行。 |
-| 慢补全取消与退出码 | Ctrl+C 可停止响应 PowerShell 停止请求的补全器；其结果不会进入下一行。补全成功、异常、取消都会恢复用户的 `$LASTEXITCODE`，也保留变量原本不存在或为 null 的状态。不响应停止的同步提供者仍须返回才能释放当前 Runspace。 |
-| 中文和代理对 | 独立 ConPTY 中每个“中”实际产生两条记录：虚拟键码 0、同一字符、一次按下和一次释放。成对事件只插入一次，无对应按下的匿名字符释放仍可输入。UTF-16 代理对完整时才填入，光标、退格和 Delete 不会将它拆开。 |
-| 历史与 CLI 补全 | [独立历史](src/PSAutocomplete/HistoryStore.cs)原样回放单行命令，不再把多行压平。`dotnet` 使用相对当前命令的光标位置，前面有其他语句时仍能在行中补全。 |
+| 普通空行 ↑ / ↓ | ↑ 直接在行内回溯项目历史，不显示面板；继续 ↑ 向旧、↓ 向新，最旧处停住，越过最新一条回到空行。即使取到多行命令，继续按键仍按整条回溯；Enter 一次提交，直接编辑则接管文本。 |
+| Ctrl+R；或普通非空单行编辑时 ↑ 打开历史 | 保留查询与光标，只列结果，不选首项。显式在空行按 Ctrl+R 仍列出历史。编辑时实时重筛：删到空行自动收起；只要还有字符（含空格），即使零命中也保持面板。排序为最近优先的前缀匹配，再排子串匹配。 |
+| 历史中 ↑ / ↓ | 手动选中后才把候选预览到行内。直接 Esc / Ctrl+R 退出并恢复选择前的查询；打字则接管画面中的预览，再用新文本筛历史。左右键接管并退出历史。多行命令在列表中用 ↵ 表示换行，选中时填入原命令。 |
+| Tab / Enter | 有候选选中时只确认，不执行；没有选中项时 Enter 提交当前缓冲区。原网格的方向键预览、单候选 Tab 确认和 Esc 恢复光标不变。 |
+| Ctrl+Backspace / Ctrl+Delete，Ctrl+Z / Ctrl+Y | 前两者按光标旁的词边界删除；后两者按编辑记录撤销/重做。连续键入的非空白字符合并为一组；终端粘贴的分组取决于上文的输入路径。纯导航不进撤销栈。确认或边编辑边接管预览是一次可撤销编辑。 |
+| Shift+Enter / Ctrl+J，Home / End | 插入换行。每个逻辑续行（包括空行）显示 ` >> ` 提示符；屏幕自动折行不重复显示。提示符不属于命令或编辑器选区。Home / End 到当前逻辑行首/尾，Ctrl+A / Ctrl+E 到整段首/尾。普通多行编辑时，上下键优先移到相邻逻辑行；从空行启动的历史回溯除外。 |
+| Shift+方向键、Shift+Home/End，Ctrl+C/X/V | 扩展选区；有选区时复制/剪切，无选区时 Ctrl+C 仍取消整条命令。粘贴替换选区，保留换行和 Tab，过滤其余控制字符。剪贴板被占用而无法复制时不剪掉选区。 |
+
+原有的版本校验、跨 Enter 批读边界和宿主退出码保护仍生效。慢补全响应停止请求后才释放当前 Runspace；普通编辑不会强制抢占正在执行的第三方补全器。VT 粘贴会等待结束标记，不按中间的 Enter 提交；超过 4 Mi 个 UTF-16 码元的分帧内容整段丢弃。
 
 ### 自动验证
 
-在仓库根目录运行。主套件使用独立 `pwsh -NoProfile` 和临时历史文件；不修改调用者的提示符、补全器或历史。
+在仓库根目录运行。脚本沿用 Phase 1A 的入口，同时运行 [已有回归与历史示例](tests/Phase1A.cs)、[Phase 1B 编辑回放](tests/Phase1B.cs) 和原生补全探针。历史使用临时文件；剪贴板交互用固定文本替身，不读写系统剪贴板。
 
 ```powershell
 .\tests\Test-Phase1A.ps1
-# 可选：主套件构建后，在独立 ConPTY 中验证真实控制台读写（pywinpty 仅供测试）
+# 上一步构建后，在独立 Windows ConPTY 中运行 Win32 和 VT 两种输入路径
 uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
 ```
 
-[编辑回放](tests/Phase1A.cs)包括历史和补全的方向键预览、Esc 恢复原文和光标、直接打字/删词接管、单候选 Tab 以及有选中项时 Enter 只确认。[宿主测试](tests/Test-Phase1A.ps1)检查原生结果和退出码；[ConPTY 测试](tests/ConPtySmoke.py)让另一个控制台读取者实际接收 Enter 后面的输入。
+### Phase 1B 人工测试清单（WezTerm）
 
-### 人工测试清单（WezTerm）
-
-启动 `.\Start-Poc.ps1` 后，重点观察自动化看不到的手感：
-
-1. **输入法**：在 `Write-Output ` 后用自己的中文 IME 连续提交两次“中”，再输入一个 😀。应只看到 `中中😀`，左右移动、退格应以整个 emoji 为单位。
-2. **网格和接管**：输入 `Get-C`，用 ↓ / → 切换预览，Esc 应恢复 `Get-C`。再次选择后按 Enter 应留在同一提示符；直接敲空格或退格应接着预览内容编辑。快打后立即 Tab 不应填入旧词或留下多余后缀。
-3. **历史切换**：先分别执行 `Write-Output phase1a-one`、`Write-Output phase1a-two`。输入共同前缀，用 Ctrl+R / ↑ 进入历史，↓ 切换；Esc 应还原前缀，← 应保留历史预览并进入编辑。
+1. **历史筛选与两条分支**：依次执行 `Write-Output hello`、`Write-Output hello2`、`Write-Output hello23`。重新输入第一条但不执行，Ctrl+R 后行内不变且没有高亮。补 `2` 后只保留后两项；↓ 预览最新项，再 Esc 应回到以 `hello2` 结尾的查询。另从 `hello` 选择 `hello23` 并输入 `X`，Esc 应保留 `hello23X`。空行按 ↑、↑、↓ 应只替换行内命令，不弹面板；再 ↓ 应回到空行。在 Ctrl+R 面板中输入几个字，再退格删光，面板应收起。
+2. **多行和真实剪贴板**：默认模式输入 `Write-Output one`，Shift+Enter 后输入 `Write-Output two`。用 Shift+方向选几个无敏感内容的字符，依次试 Ctrl+C / Ctrl+V、Ctrl+Z / Ctrl+Y；观察换行、选区和光标。最终 Enter 才执行。可顺手试 Ctrl+Backspace / Ctrl+Delete 的终端映射。
+3. **终端发起的粘贴**：用 `.\Start-Poc.ps1 -VtInput` 启动，使用终端的粘贴快捷键粘入上述两条无害命令。按 Enter 前没有命令输出；Ctrl+Z / Ctrl+Y 可整段撤销/恢复。执行后再按 Ctrl+R 查询，应当只有一条完整的多行历史记录对应这次执行。
 
 ## 5. 后续开发顺序
 
 窄屏缩放、长行折行、复合字素（如家庭 emoji）的显示列宽，以及带引号路径的补全仍需覆盖。
 
-1. **Phase 1B — 行编辑能力**：补齐按词删除、撤销/重做，再扩展多行编辑、选区和 Bracketed Paste。
-2. **Phase 2 — 模块化与配置**：封装可启停的 PowerShell 模块，接入键位、布局、主题和历史策略。
-3. **Phase 3 — 两阶段补全与 CLI Spec**：按第 3.3 节的两种延迟分别验收，再接入 `git`、`agy` 等扩展。
-4. **Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。
+1. **Phase 2 — 模块化与配置**：封装可启停的 PowerShell 模块，接入键位、布局、主题和历史策略。
+2. **Phase 3 — 两阶段补全与 CLI Spec**：按第 3.3 节的两种延迟分别验收，再接入 `git`、`agy` 等扩展。
+3. **Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。

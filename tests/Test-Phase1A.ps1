@@ -37,10 +37,28 @@ if ($ConsoleChild) {
         if ([PSAutocomplete.Tests.Phase1A]::ReadPrivateLine($file) -cne 'ok') { throw 'Next reader lost input after Ctrl+C' }
         $saved = @(Get-Content -LiteralPath $file | ForEach-Object { ConvertFrom-Json -InputObject $_ })
         if ($saved.Count -ne 2 -or $saved[0] -cne '中中😀' -or $saved[1] -cne 'ok') { throw 'Unexpected history after cancellation' }
+        [Console]::WriteLine('P1B_WIN_READY')
+        $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $false, "from`r`nclipboard")
+        if ($line -cne "one 😀`nfrom`nclipboard") { throw "Win32 editing returned: [$line]" }
+        $expected = "Write-Output first # comment`nWrite-Output second"
+        [Console]::WriteLine('P1B_VT_READY')
+        $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $true, '')
+        if ($line -cne $expected) { throw "Bracketed paste returned: [$line]" }
+        if (([scriptblock]::Create($line).Invoke() -join ',') -cne 'first,second') { throw 'Pasted command changed meaning' }
+        if ([Console]::ReadLine() -cne 'host-tail') { throw 'VT reader consumed or encoded input belonging to the host' }
+        [Console]::WriteLine('P1B_RECALL_READY')
+        $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $true, '')
+        if ($line -cne $expected) { throw 'VT history query/preview/confirm did not recall the multiline command' }
+        foreach ($vt in $false, $true) {
+            [Console]::WriteLine("P1B_ARROW_$vt")
+            $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $vt, '')
+            if ($line -cne $expected) { throw "Empty-line arrow recall after clearing search (VT=$vt): [$line]" }
+        }
     } finally { [IO.File]::Delete($file) }
     [Console]::WriteLine('P1A_CONSOLE_PASS'); exit 0
 }
 [PSAutocomplete.Tests.Phase1A]::Replay() | ForEach-Object { "PASS $_" }
+[PSAutocomplete.Tests.Phase1B]::Replay() | ForEach-Object { "PASS $_" }
 
 $cases = @('Get-Ch', 'dotnet bu')
 foreach ($cli in @{ uv = 'uv run --a'; fd = 'fd --ex'; rg = 'rg --co' }.GetEnumerator()) {
@@ -52,11 +70,11 @@ if ($output.Count -ne $cases.Count -or @($output -notmatch ' -> [1-9]\d* matches
 if ($global:LASTEXITCODE -ne 47) { throw 'Successful completion overwrote LASTEXITCODE' }
 "PASS $($cases.Count) native probes and successful completion exit-code preservation"
 
-foreach ($line in 'dotnet bu --help', "'x'; dotnet bu --help") {
+foreach ($line in 'dotnet bu --help', "'x'; dotnet bu --help", "'x'`ndotnet bu --help") {
     $cc = [Management.Automation.CommandCompletion]::CompleteInput($line, $line.IndexOf('bu') + 2, $null)
     if ('build' -notin $cc.CompletionMatches.CompletionText) { throw "No build result for $line" }
 }
-'PASS dotnet command-local cursor both alone and after a statement'
+'PASS dotnet command-local cursor alone, after a statement, and on a new line'
 
 Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock {
     $global:invoked = $true; $global:LASTEXITCODE = 23; throw 'Phase 1A deliberate provider failure'

@@ -3,7 +3,7 @@ using System.Management.Automation;
 namespace PSAutocomplete;
 
 // Owned by the input thread. Navigation changes the preview, not the edit revision.
-internal sealed class LineEditor(HistoryStore history)
+internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard = null)
 {
     public LineBuffer Buffer { get; } = new();
     public MenuState Menu { get; } = new();
@@ -13,13 +13,16 @@ internal sealed class LineEditor(HistoryStore history)
     public bool AwaitingCompletion => _awaiting;
 
     private long _revision;
-    private string? _origin;
-    private int _originCursor;
+    private readonly EditJournal _journal = new();
+    private EditPoint? _origin;
+    private IReadOnlyList<string>? _recall;
+    private int _recallIndex;
+    private int? _goalColumn;
     private bool _requestDue, _awaiting, _selectOnArrival;
     private char _packetDown, _highSurrogate;
 
-    private string BaseText => _origin ?? Buffer.Text;
-    private int BaseCursor => _origin is null ? Buffer.Cursor : _originCursor;
+    private string BaseText => _origin?.Text ?? Buffer.Text;
+    private int BaseCursor => _origin?.Cursor ?? Buffer.Cursor;
 
     private void Invalidate(bool request, bool select = false)
     {
@@ -61,28 +64,24 @@ internal sealed class LineEditor(HistoryStore history)
     {
         if (!Menu.HasSelection || (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid))
             return;
-        if (_origin is null)
-        {
-            _origin = Buffer.Text;
-            _originCursor = Buffer.Cursor;
-        }
+        _origin ??= Buffer.Capture();
+        _journal.BreakTyping();
         if (Menu.GetSelectedHistory() is { } entry)
             Buffer.SetText(entry);
         else if (Menu.GetSelectedCompletion() is { } item && Menu.Completions is { } snap)
         {
-            string text = item.CompletionText;
+            string text = LineBuffer.NormalizeNewlines(item.CompletionText);
             if (item.ResultType == CompletionResultType.ProviderContainer && !text.EndsWith('\\') &&
                 !text.EndsWith('/') && !text.EndsWith('\'') && !text.EndsWith('"'))
                 text += "\\";
-            Buffer.SetText(_origin, _originCursor);
+            Buffer.Restore(_origin.Value);
             Buffer.ReplaceRange(snap.ReplacementIndex, snap.ReplacementLength, text);
         }
     }
 
     private void UndoPreview()
     {
-        if (_origin is not null)
-            Buffer.SetText(_origin, _originCursor);
+        if (_origin is { } state) Buffer.Restore(state);
         _origin = null;
         Menu.ClearSelection();
     }
@@ -91,6 +90,7 @@ internal sealed class LineEditor(HistoryStore history)
     {
         if (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid)
             UndoPreview();
+        if (_origin is { } state && state.Text != Buffer.Text) _journal.Record(state);
         _origin = null; // The current preview is now the edited text, never a submission.
         Invalidate(request: true);
     }
@@ -106,9 +106,38 @@ internal sealed class LineEditor(HistoryStore history)
         }
         else
         {
-            Menu.EnterHistory(history.Search(Buffer.Text));
-            Preview();
+            Buffer.ClearSelection();
+            Menu.ShowHistory(history.Search(Buffer.Text));
         }
+    }
+
+    private void StepRecall(bool older)
+    {
+        if (_recall is null)
+        {
+            if (!older) return;
+            var entries = history.RecallNewestFirst();
+            if (entries.Count == 0) return;
+            _recall = entries;
+            _recallIndex = -1; // The original empty prompt is one step past the newest item.
+        }
+        int next = Math.Clamp(_recallIndex + (older ? 1 : -1), -1, _recall.Count - 1);
+        if (next == _recallIndex) return;
+        _recallIndex = next;
+        Buffer.SetText(next < 0 ? "" : _recall[next]);
+        if (next < 0) _recall = null;
+        _goalColumn = null;
+        Invalidate(request: false);
+    }
+
+    private void TextEdited()
+    {
+        _recall = null; // Includes bracketed paste, which arrives without a Dispatch key.
+        if (Buffer.Length == 0) { Invalidate(request: false); return; }
+        if (Menu.Mode != MenuMode.HistoryList) { Invalidate(request: true); return; }
+        _revision++;
+        _requestDue = _awaiting = _selectOnArrival = false;
+        Menu.ShowHistory(history.Search(Buffer.Text));
     }
 
     private void SelectFirst(bool tab)
@@ -123,14 +152,38 @@ internal sealed class LineEditor(HistoryStore history)
             Invalidate(request: true, select: true);
     }
 
-    // An edit takes over the preview even if already at the edge of the buffer.
-    private void Edit(Func<bool> change, bool motion = false)
+    private void Change(Func<bool> change, bool typing = false)
     {
-        bool detached = _origin is not null || Menu.Mode == MenuMode.HistoryList;
-        bool refresh = !motion || Menu.Mode == MenuMode.CompletionGrid || _awaiting;
+        var before = _origin ?? Buffer.Capture();
+        bool takeover = _origin.HasValue;
         _origin = null;
-        if (change() || detached)
-            Invalidate(refresh);
+        _goalColumn = null;
+        if (!change() && !takeover) return;
+        if (Buffer.Text != before.Text)
+            _journal.Record(before, typing && !takeover && before.Anchor is null);
+        TextEdited();
+    }
+
+    private void Move(Func<bool> move, bool extend = false, bool? collapseLeft = null)
+    {
+        bool historyOpen = Menu.Mode == MenuMode.HistoryList;
+        bool hadSelection = Buffer.HasSelection;
+        var before = _origin;
+        _origin = null;
+        bool moved;
+        if (!extend && hadSelection && collapseLeft.HasValue)
+        {
+            Buffer.CollapseSelection(collapseLeft.Value);
+            moved = true;
+        }
+        else
+        {
+            if (extend) Buffer.StartSelection(); else Buffer.ClearSelection();
+            moved = move();
+        }
+        if (before is { } state && state.Text != Buffer.Text) _journal.Record(state);
+        if (moved || historyOpen || before.HasValue || hadSelection)
+            Invalidate(historyOpen || Menu.Mode == MenuMode.CompletionGrid || _awaiting);
     }
 
     private void Insert(char ch)
@@ -139,9 +192,33 @@ internal sealed class LineEditor(HistoryStore history)
         if (char.IsLowSurrogate(ch) && _highSurrogate == '\0') return;
         string text = char.IsLowSurrogate(ch) ? string.Concat(_highSurrogate, ch) : ch.ToString();
         _highSurrogate = '\0';
-        _origin = null;
-        Buffer.Insert(text);
-        Invalidate(request: true);
+        Change(() => { Buffer.Insert(text); return true; }, typing: !char.IsWhiteSpace(ch));
+    }
+
+    internal readonly record struct PasteTarget(EditPoint Visible, EditPoint? Origin, bool History);
+    internal PasteTarget CapturePasteTarget() => new(Buffer.Capture(), _origin, Menu.Mode == MenuMode.HistoryList);
+
+    internal void Paste(string? text, PasteTarget? beforeEscape = null)
+    {
+        _journal.BreakTyping();
+        _highSurrogate = '\0';
+        if (string.IsNullOrEmpty(text)) return;
+        text = LineBuffer.NormalizeNewlines(text);
+        if (text.Any(c => char.IsControl(c) && c != '\t' && c != '\n'))
+            text = string.Concat(text.Where(c => !char.IsControl(c) || c is '\t' or '\n'));
+        if (text.Length == 0) return;
+        if (beforeEscape is { } target)
+        {
+            Buffer.Restore(target.Visible); _origin = target.Origin;
+            if (target.History) Menu.ShowHistory([]); else Menu.Hide();
+        }
+        Change(() => { Buffer.Insert(text); return true; });
+    }
+
+    private void UndoRedo(bool redo)
+    {
+        if (_origin.HasValue) { UndoPreview(); return; }
+        if (_journal.Restore(Buffer, redo)) TextEdited();
     }
 
     // Return unconsumed repeats only when the key ended this prompt.
@@ -175,17 +252,48 @@ internal sealed class LineEditor(HistoryStore history)
     private void Dispatch(KeyEventRecord key)
     {
         ushort vk = key.wVirtualKeyCode;
+        bool ctrl = key.Ctrl && !key.Alt, shift = key.Shift;
+        if (vk is not (0x26 or 0x28)) _goalColumn = null;
         if (char.IsControl(key.UnicodeChar) || key.Ctrl || key.Alt)
+        {
             _highSurrogate = '\0';
-        if (key.IsCtrl('C')) { Canceled = true; Buffer.Clear(); SubmittedLine = ""; return; }
+            _journal.BreakTyping();
+        }
+        if (vk is 0x26 or 0x28 && !shift && !key.Ctrl && !key.Alt && Menu.Mode == MenuMode.Hidden &&
+            (_recall is not null || Buffer.Length == 0))
+        {
+            StepRecall(older: vk == 0x26);
+            return;
+        }
+        if (_recall is not null)
+        {
+            _recall = null; // Other keys operate on the displayed command as ordinary text.
+            if (vk == 0x1B || key.IsCtrl('Z')) { Buffer.Clear(); Invalidate(request: false); return; }
+        }
+        if (key.IsCtrl('C'))
+        {
+            if (Buffer.HasSelection)
+            {
+                if (clipboard?.Write(Buffer.SelectedText) == true) Buffer.ClearSelection();
+            }
+            else { Canceled = true; Buffer.Clear(); SubmittedLine = ""; }
+            return;
+        }
+        if (key.IsCtrl('X'))
+        {
+            if (Buffer.HasSelection && clipboard?.Write(Buffer.SelectedText) == true) Change(Buffer.DeleteSelection);
+            return;
+        }
+        if (key.IsCtrl('V')) { Paste(clipboard?.Read()); return; }
+        if (key.IsCtrl('Z') || key.IsCtrl('Y')) { UndoRedo(key.IsCtrl('Y')); return; }
         if (key.IsCtrl('D') && Buffer.Length == 0) { SubmittedLine = "exit"; return; }
         if (key.IsCtrl('R')) { ToggleHistory(); return; }
-        if (key.IsCtrl('W')) { Edit(Buffer.DeleteWordBackward); return; }
-        if (key.IsCtrl('U')) { Edit(Buffer.DeleteToStart); return; }
-        if (key.IsCtrl('K')) { Edit(Buffer.DeleteToEnd); return; }
-        if (key.IsCtrl('A')) vk = 0x24;
-        if (key.IsCtrl('E')) vk = 0x23;
-
+        if (key.IsCtrl('W')) { Change(Buffer.DeleteWordBackward); return; }
+        if (key.IsCtrl('U')) { Change(Buffer.DeleteToStart); return; }
+        if (key.IsCtrl('K')) { Change(Buffer.DeleteToEnd); return; }
+        if (key.IsCtrl('A')) { Move(Buffer.MoveHome, shift); return; }
+        if (key.IsCtrl('E')) { Move(Buffer.MoveEnd, shift); return; }
+        if ((vk == 0x0D && shift) || key.IsCtrl('J')) { Paste("\n"); return; }
         switch (vk)
         {
             case 0x0D: // Enter
@@ -202,44 +310,42 @@ internal sealed class LineEditor(HistoryStore history)
             case 0x1B: // Escape
                 if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
                 else if (Menu.HasSelection) UndoPreview();
+                else if (Buffer.HasSelection) Buffer.ClearSelection();
                 else if (Menu.Mode != MenuMode.Hidden || _awaiting) Invalidate(request: false);
-                else { Buffer.Clear(); Invalidate(request: false); }
-                break;
-            case 0x28: // Down
-                if (Menu.Mode == MenuMode.HistoryList || Menu.HasSelection)
-                {
-                    if (Menu.MoveDown()) Preview();
-                }
-                else SelectFirst(tab: false);
+                else if (Buffer.Length > 0) Change(() => { Buffer.Clear(); return true; });
                 break;
             case 0x26: // Up
-                if (Menu.HasSelection)
+            case 0x28: // Down
+                bool up = vk == 0x26;
+                if (shift || (!Menu.HasSelection && Menu.Mode != MenuMode.HistoryList &&
+                    (up ? Buffer.Text.AsSpan(0, Buffer.Cursor) : Buffer.Text.AsSpan(Buffer.Cursor)).Contains('\n')))
+                    Move(() => Buffer.MoveVertical(up ? -1 : 1, ref _goalColumn), shift);
+                else if (Menu.Mode == MenuMode.HistoryList || Menu.HasSelection)
                 {
-                    if (Menu.MoveUp()) Preview();
+                    if (!Menu.HasSelection || !up) { if (Menu.MoveDown()) Preview(); }
+                    else if (Menu.MoveUp()) Preview();
                     else if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
                     else UndoPreview();
                 }
-                else ToggleHistory();
+                else if (up) ToggleHistory(); else SelectFirst(tab: false);
                 break;
             case 0x25: // Left
             case 0x27: // Right
                 bool left = vk == 0x25;
-                if (!key.Ctrl && CurrentGrid && Menu.HasSelection)
+                if (!ctrl && !shift && CurrentGrid && Menu.HasSelection)
                 {
                     if (left ? Menu.MoveLeft() : Menu.MoveRight()) Preview();
                 }
-                else if (key.Ctrl) Edit(left ? Buffer.MoveWordLeft : Buffer.MoveWordRight, motion: true);
-                else Edit(left ? Buffer.MoveLeft : Buffer.MoveRight, motion: true);
+                else if (ctrl) Move(left ? Buffer.MoveWordLeft : Buffer.MoveWordRight, shift);
+                else Move(left ? Buffer.MoveLeft : Buffer.MoveRight, shift, collapseLeft: left);
                 break;
-            case 0x24: // Home
-            case 0x23: // End
-                Edit(() => { int old = Buffer.Cursor; if (vk == 0x24) Buffer.MoveHome(); else Buffer.MoveEnd(); return old != Buffer.Cursor; }, motion: true);
-                break;
-            case 0x08: Edit(Buffer.Backspace); break;
-            case 0x2E: Edit(Buffer.Delete); break;
+            case 0x24: Move(ctrl ? Buffer.MoveHome : Buffer.MoveLineStart, shift); break;
+            case 0x23: Move(ctrl ? Buffer.MoveEnd : Buffer.MoveLineEnd, shift); break;
+            case 0x08: Change(ctrl || key.UnicodeChar == '\x7f' ? Buffer.DeleteWordBackward : Buffer.Backspace); break;
+            case 0x2E: Change(ctrl ? Buffer.DeleteWordForward : Buffer.Delete); break;
             default:
-                if (!key.Ctrl && !key.Alt && key.UnicodeChar >= ' ')
-                    Insert(key.UnicodeChar);
+                if (vk == 0 && key.UnicodeChar == '\x7f') Change(Buffer.DeleteWordBackward);
+                else if (!ctrl && !key.Alt && !char.IsControl(key.UnicodeChar)) Insert(key.UnicodeChar);
                 break;
         }
     }
