@@ -2,12 +2,13 @@
 
 运行在 Windows `pwsh` 进程内的实时补全与单行编辑 PoC。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
 
-**当前结论：保留双线程和当前 Runspace 的设计。** 常规交互路径已跑通；下一里程碑是保证快打、慢补全和切换提示符时不改错命令、不丢输入、不覆盖宿主的退出码。
+**当前实现：Phase 1A（单行输入正确性）。** 保留独立输入/绘制线程和当前 Runspace 上的原生补全。网格预览、确认、接管编辑和历史切换沿用 PoC 交互；历史改为项目独立存储。第 4 节列出回归覆盖和人工验收步骤。
 
 | 已验证环境 | 证据范围 |
 | :--- | :--- |
-| Windows / PowerShell 7.7.0 / WezTerm（原 PoC 交互记录） | 输入时显示网格、方向键预览填入、接管编辑、历史与补全切换。中文 IME 重复输入另见第 4 节。 |
-| Windows / PowerShell 7.6.7 / .NET 10.0.13（非交互验证） | Release 构建 0 警告、0 错误；原生命令名和 `uv`、`fd`、`rg`、`dotnet` 五组探针均有命中。未在此环境复测终端绘制或 IME。 |
+| Windows / PowerShell 7.7.0 / WezTerm（原 PoC 交互记录） | 实时网格、方向键预览、原位编辑与历史切换。 |
+| Windows / PowerShell 7.6.7 / .NET 10.0.13 | Release 构建、编辑状态机回放、原生命令名和 `uv`、`fd`、`rg`、`dotnet` 五组补全探针，以及成功/异常/取消后的退出码。 |
+| 同机独立 Windows ConPTY（固定输入驱动） | 连续中文与 emoji、Enter 后的数据留给另一个控制台读取者、慢补全中 Ctrl+C 后继续输入。输入法候选窗和终端显示手感由人工验收。 |
 
 ---
 
@@ -48,7 +49,7 @@ ReadConsoleInputW -> 编辑缓冲区               等待请求，保留一个�
 VT 绘制
 ```
 
-[CompletionEngine](src/PSAutocomplete/CompletionEngine.cs#L74-L112) 的 **Latest-Wins 只覆盖尚未开始的请求**。宿主被唤醒后留出 18 ms 合并窗口；新请求不会打断已经运行的补全器。受控探针中，第 1 个补全器等待期间连续提交第 2、3 个请求，释放第 1 个后引擎依次返回 `1, 3`。输入线程在收结果时检查 `Revision`，但选择旧菜单项还有另一条路径，见第 4 节。
+[CompletionEngine](src/PSAutocomplete/CompletionEngine.cs) 的 **Latest-Wins 只覆盖尚未开始的请求**：宿主被唤醒后留出 18 ms 合并窗口，普通编辑不会抢占正在运行的补全器。[LineEditor](src/PSAutocomplete/LineEditor.cs) 在每次编辑时立即让旧结果失效，一批按键只发送最后一次请求。等待期间可以继续显示原网格，但不能选取其中的过期候选。结束当前行时请求停止活动管道，再将 Runspace 交还给宿主。
 
 ### 目录结构
 
@@ -58,7 +59,8 @@ PSAutocomplete/
 ├── Host.ps1                       # 设置 UTF-8、内存加载 DLL (不锁文件)、注册实验 CLI 补全、接管 PSConsoleHostReadLine
 └── src/PSAutocomplete/
     ├── PSAutocomplete.csproj      # net10.0 类库，PowerShellStandard.Library 仅供编译期引用
-    ├── Reader.cs                  # 双线程编排、键位分发、实时预览填入状态机、RunCompletionProbes 诊断入口
+    ├── Reader.cs                  # 双线程编排、读入批次、退出回收、RunCompletionProbes 诊断入口
+    ├── LineEditor.cs              # 输入线程和回放测试共用的按键、预览及补全版本状态机
     ├── CompletionEngine.cs        # Latest-Wins 单槽覆盖队列 + 宿主线程原生 CompleteInput 执行与退出回收
     ├── ConsoleInterop.cs          # Win32 ConsoleMode 接管 (含 Ctrl+C / VT 输出) + WaitForMultipleObjects / ReadConsoleInputW
     ├── TerminalRenderer.cs        # Catppuccin Mocha 着色、VT 同步输出绘制、底部滚屏锚点修正、Tooltip 底栏
@@ -66,14 +68,14 @@ PSAutocomplete/
     ├── SyntaxHighlighter.cs       # 基于无 Runspace 依赖的 Parser.ParseInput 提供实时语法高亮
     ├── LineBuffer.cs              # 单行缓冲区与基础光标/删词操作
     ├── TextWidth.cs               # 按 Rune 计算列宽（含 CJK 双宽）、截断与对齐
-    └── HistoryStore.cs            # 直接读写默认 ConsoleHost_history.txt，支持前缀/子串过滤
+    └── HistoryStore.cs            # 独立的单行 JSONL 历史，支持前缀/子串过滤
 ```
 
 ### 快速启动与诊断
 
 从仓库根目录运行。输入层依赖 Win32 控制台，脚本启动 `pwsh.exe`；从源码构建需要支持 `net10.0` 的 SDK（如 .NET 10 SDK），加载 DLL 则取决于 **`pwsh` 自身的运行时**。[微软的版本对照表](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-support-lifecycle#powershell-end-of-support-dates)列出 PowerShell 7.4 / 7.5 / 7.6 分别使用 .NET 8 / 9 / 10，不能从编译期引用推断整个 7.x 都兼容。
 
-> **运行前注意历史文件：** `-NoProfile` 不加载日常配置，但 PoC 会向 `%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt` 直接追加非空命令，绕过 PSReadLine 的历史过滤。当前启动器没有独立历史开关，请勿在 PoC 中输入敏感命令。
+> **历史文件：** PoC 只读写 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改日常 PSReadLine 历史。第一次使用时历史为空。每条非空单行命令以 JSON 字符串保存，保留首尾空白和反引号；多行记录跳过。尚无敏感命令过滤，请勿输入不希望落盘的内容。
 
 ```powershell
 .\Start-Poc.ps1           # 必要时构建，启动独立 pwsh；输入 exit 退出
@@ -132,7 +134,7 @@ PSAutocomplete/
   - 多行命令编辑（如 `Shift+Enter` 换行、多行历史回放与正确光标映射）；
   - 文本选区与剪贴板（`Shift+方向`、`Ctrl+C` 有选区复制/无选区取消、`Bracketed Paste` 正确处理多行粘贴）。
 - **历史策略（可配置）**：
-  - 下一里程碑默认使用独立历史文件；支持保真回读和写入前过滤之后，再将 PSReadLine 共享读写作为显式选项；
+  - 保持独立历史为默认值；实现写入前过滤和 PSReadLine 格式的保真回读后，再开放共享读写选项；
   - 开放过滤钩子 / 策略配置（如 `SkipCommands`、`MemoryOnlyCommands`、忽略正则、最大条数与去重策略），支持前缀/子串/模糊匹配排序。
 
 ### 3.5 模块封装与分发
@@ -143,41 +145,39 @@ PSAutocomplete/
 
 ---
 
-## 4. 已知缺陷与证据
+## 4. Phase 1A：新增能力与验证
 
-| 优先级 / 问题 | 触发条件与影响 | 证据与定位 |
-| :--- | :--- | :--- |
-| P1 旧候选改错命令 | `Get-Ch` 已显示 `Get-ChildItem`，再输入 `i` 后立即按 Tab。旧候选的替换长度仍为 6，填入后变成 `Get-ChildItemi`。 | DLL 组件回放；[选择入口](src/PSAutocomplete/MenuState.cs#L111-L120)和[预览替换](src/PSAutocomplete/Reader.cs#L91-L102)没有校验候选所对应的文本、光标和版本。 |
-| P1 回车吞掉同批后续输入 | 若 `one`、Enter、`two` 在一次批读中，提交 `one` 后直接退出循环；`two` 已从控制台队列读出，却没有交给下一次读取。 | 由[批读与遍历](src/PSAutocomplete/Reader.cs#L202-L209)及[提交分支](src/PSAutocomplete/Reader.cs#L329-L341)确认的控制流边界，尚待整批事件回放。 |
-| P1 补全改写退出码 | 将 `$LASTEXITCODE` 设为 `47`，仅运行 `dotnet --vers` 补全探针，退出码变为 `0`。 | 当前 Runspace 实测；[dotnet 补全器](Host.ps1#L44-L49)在[宿主补全管道](src/PSAutocomplete/CompletionEngine.cs#L117-L133)内调用了原生程序。 |
-| P1 历史共享且回读失真 | 除了直接写日常历史，载入时还会把换行替换为空格。临时文件中第一行 `Write-Output 1 # note`、第二行 `Write-Output 2`，回读后第二条语句变成了注释。 | 临时文件往返实测；[路径与追加](src/PSAutocomplete/HistoryStore.cs#L17-L42)、[续行解码](src/PSAutocomplete/HistoryStore.cs#L101-L116)。 |
-| P2 删除半个 Unicode 字符 | 对 `😀` 退格一次，缓冲区留下一个孤立的 UTF-16 高代理项。 | DLL 组件实测；[退格、删除和移动](src/PSAutocomplete/LineBuffer.cs#L34-L64)以 UTF-16 码元为单位。 |
-| P2 复合命令中的 `dotnet` 光标错位 | 在 `dotnet bu --help` 的 `bu` 后探测有 3 项；前置 `'x'; ` 后同一位置无匹配。局部命令长短不变，传给 CLI 的位置却从 `9` 变为 `14`。 | 原生探针及位置对照；[Host.ps1](Host.ps1#L44-L49)将整行光标位置与局部命令文本配对。 |
-
-**中文 IME：已有症状，事件序列待核实。** 原 PoC 在 Windows 11 / WezTerm 遇到输入“中”显示“中中”。[按键过滤](src/PSAutocomplete/Reader.cs#L221-L225)会放行虚拟键码为 0 且带字符的 KeyUp；如果同一提交也有带字的 KeyDown，就会插入两次。先用固定测试字记录真实的按下/释放、虚拟键码、字符和重复计数，再用事件回放决定过滤策略，避免误丢只在释放时提交的字符。
-
-**其余边界：** `Ctrl+Backspace` / `Ctrl+Delete` 尚未按词删除；撤销/重做、多行编辑、选区和 Bracketed Paste 尚待实现。窄屏缩放、长行折行、带引号的路径和字符转义仍需覆盖。仓库内现有的是 `RunCompletionProbes` 冒烟入口，上述组件回放不是已纳入仓库的回归套件。
-
----
-
-## 5. 开发顺序与验收条件
-
-### Phase 1A — 单行输入正确性（下一里程碑）
-
-保留现有双线程架构。用可控的输入批次、补全返回顺序和临时历史文件验证以下行为：
-
-| 场景 | 通过条件 |
+| 能力 | 可观察行为 |
 | :--- | :--- |
-| 快打或移动光标后立即 Tab / ↓；预览后 Esc 或继续输入 | 只可选择和确认与原始输入文本、光标、版本对应的候选，包括同一批按键内的编辑。Esc 恢复预览前的文本和光标，直接打字则接管预览内容。 |
-| 一批按键跨越 Enter | 只提交 Enter 之前的命令，后续输入保留给下一次读取，不丢失、不重复。 |
-| 旧补全器未返回时继续编辑或 Ctrl+C | 仍可编辑、取消并进入下一提示符；迟到的结果不会更改当前行或重新打开已撤销的菜单。 |
-| 原生补全器成功、失败或被取消 | 读取下一条命令时，`$LASTEXITCODE` 仍是上一次用户命令留下的值。 |
-| 历史读写 | PoC 默认不写日常历史；被回放的命令与保存文本一致。单行阶段可跳过多行记录，不得将它压平后当成另一条命令执行。 |
-| 输入字符与补全位置 | 中文 IME 的一次提交只插入一次；移动、退格和删除不会拆开代理对；`dotnet` 在复合命令中按局部光标返回候选。 |
+| 快打时安全预览 | 文本、光标和版本均匹配才可选取或确认。旧网格刷新时保持可见但不可选；Esc 关闭菜单后，迟到的结果不会重新打开它。 |
+| 跨提示符不吞输入 | [控制台批读](src/PSAutocomplete/ConsoleInterop.cs)先查看队列，只取到可能结束当前行的按键。Enter 或 Ctrl+C 后的普通按键仍在系统队列中；一个按键记录内多出来的 Enter 重复次数留给下一次读行。 |
+| 慢补全取消与退出码 | Ctrl+C 可停止响应 PowerShell 停止请求的补全器；其结果不会进入下一行。补全成功、异常、取消都会恢复用户的 `$LASTEXITCODE`，也保留变量原本不存在或为 null 的状态。不响应停止的同步提供者仍须返回才能释放当前 Runspace。 |
+| 中文和代理对 | 独立 ConPTY 中每个“中”实际产生两条记录：虚拟键码 0、同一字符、一次按下和一次释放。成对事件只插入一次，无对应按下的匿名字符释放仍可输入。UTF-16 代理对完整时才填入，光标、退格和 Delete 不会将它拆开。 |
+| 历史与 CLI 补全 | [独立历史](src/PSAutocomplete/HistoryStore.cs)原样回放单行命令，不再把多行压平。`dotnet` 使用相对当前命令的光标位置，前面有其他语句时仍能在行中补全。 |
 
-仅真实 IME 采样和终端显示效果需要交互验证，确定的按键与状态转换优先自动回放。
+### 自动验证
 
-### 后续阶段
+在仓库根目录运行。主套件使用独立 `pwsh -NoProfile` 和临时历史文件；不修改调用者的提示符、补全器或历史。
+
+```powershell
+.\tests\Test-Phase1A.ps1
+# 可选：主套件构建后，在独立 ConPTY 中验证真实控制台读写（pywinpty 仅供测试）
+uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
+```
+
+[编辑回放](tests/Phase1A.cs)包括历史和补全的方向键预览、Esc 恢复原文和光标、直接打字/删词接管、单候选 Tab 以及有选中项时 Enter 只确认。[宿主测试](tests/Test-Phase1A.ps1)检查原生结果和退出码；[ConPTY 测试](tests/ConPtySmoke.py)让另一个控制台读取者实际接收 Enter 后面的输入。
+
+### 人工测试清单（WezTerm）
+
+启动 `.\Start-Poc.ps1` 后，重点观察自动化看不到的手感：
+
+1. **输入法**：在 `Write-Output ` 后用自己的中文 IME 连续提交两次“中”，再输入一个 😀。应只看到 `中中😀`，左右移动、退格应以整个 emoji 为单位。
+2. **网格和接管**：输入 `Get-C`，用 ↓ / → 切换预览，Esc 应恢复 `Get-C`。再次选择后按 Enter 应留在同一提示符；直接敲空格或退格应接着预览内容编辑。快打后立即 Tab 不应填入旧词或留下多余后缀。
+3. **历史切换**：先分别执行 `Write-Output phase1a-one`、`Write-Output phase1a-two`。输入共同前缀，用 Ctrl+R / ↑ 进入历史，↓ 切换；Esc 应还原前缀，← 应保留历史预览并进入编辑。
+
+## 5. 后续开发顺序
+
+窄屏缩放、长行折行、复合字素（如家庭 emoji）的显示列宽，以及带引号路径的补全仍需覆盖。
 
 1. **Phase 1B — 行编辑能力**：补齐按词删除、撤销/重做，再扩展多行编辑、选区和 Bracketed Paste。
 2. **Phase 2 — 模块化与配置**：封装可启停的 PowerShell 模块，接入键位、布局、主题和历史策略。

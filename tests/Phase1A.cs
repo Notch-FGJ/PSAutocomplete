@@ -1,0 +1,180 @@
+using System.Management.Automation;
+using System.Text.Json;
+
+namespace PSAutocomplete.Tests;
+
+// Runs inside pwsh so native integration uses the host's real SMA assembly/runspace.
+public static class Phase1A
+{
+    private const int Tab = 9, Enter = 13, Esc = 27, Left = 37, Up = 38, Right = 39, Down = 40;
+
+    private static void Check(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException(message);
+    }
+
+    private static KeyEventRecord Key(int vk, char ch = '\0', bool ctrl = false, bool down = true, ushort repeat = 1) =>
+        new() { bKeyDown = down ? 1 : 0, wVirtualKeyCode = (ushort)vk, UnicodeChar = ch,
+                dwControlKeyState = ctrl ? ConsoleModeScope.LeftCtrlPressed : 0, wRepeatCount = repeat };
+    private static void Press(LineEditor e, int vk, bool ctrl = false) => e.HandleKey(Key(vk, ctrl: ctrl), out _);
+    private static void Type(LineEditor e, string text)
+    {
+        foreach (char ch in text) e.HandleKey(Key(0, ch), out _);
+    }
+    private static LineEditor Editor(HistoryStore history, string text)
+    {
+        var e = new LineEditor(history); Type(e, text); return e;
+    }
+
+    private static CompletionSnapshot Pending(LineEditor e, params string[] values)
+    {
+        CompletionSnapshot? snap = null;
+        e.FlushRequest((text, cursor, rev, _) => snap = new(rev, text, cursor, 0, text.Length,
+            values.Select(v => new CompletionItem(v, v, v, CompletionResultType.Command)).ToArray()));
+        return snap ?? throw new InvalidOperationException("Expected a pending request");
+    }
+    private static void State(LineEditor e, string text, bool selected = false, int? cursor = null) =>
+        Check(!e.Finished && e.Buffer.Text == text && e.Menu.HasSelection == selected && e.Buffer.Cursor == (cursor ?? text.Length),
+            $"Expected editing '{text}' at {cursor ?? text.Length} selected={selected}; got '{e.Buffer.Text}' at {e.Buffer.Cursor}, {e.Menu.Mode}:{e.Menu.SelectedIndex}, submitted='{e.SubmittedLine}'");
+
+    public static string ReadPrivateLine(string path) => Reader.ReadInteractiveLine(new HistoryStore(path));
+
+    public static string[] Replay()
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            var h = new HistoryStore(file);
+            var passed = new List<string>();
+            void Run(string name, Action test) { test(); passed.Add(name); }
+            Run("Same-batch edit/Tab, wrong version/text/cursor, late result", () =>
+            {
+                var e = Editor(h, "Get-Ch"); var old = Pending(e, "Get-ChildItem"); e.Apply(old);
+                Type(e, "i"); Check(e.Menu.Mode == MenuMode.CompletionGrid && !e.Menu.HasSelection && e.AwaitingCompletion, "grid flashed closed during refresh");
+                Press(e, Tab); State(e, "Get-Chi");
+                var fresh = Pending(e, "Get-ChildItem");
+                Check(!e.Apply(old) && !e.Apply(fresh with { Cursor = 2 }) && !e.Apply(fresh with { InputText = "bad" }), "accepted a stale snapshot");
+                Check(e.Apply(fresh), "fresh result was lost"); State(e, "Get-ChildItem", true);
+                Press(e, Esc); State(e, "Get-Chi"); Press(e, Tab); State(e, "Get-ChildItem");
+                Press(e, Enter); Check(e.SubmittedLine == "Get-ChildItem", "single visible Tab didn't commit");
+            });
+            Run("Middle-of-line replacement, cursor-only invalidation, exact Esc", () =>
+            {
+                var e = Editor(h, "ab tail"); var old = Pending(e, "other"); e.Apply(old);
+                Press(e, 36); Press(e, Right); Press(e, Down); State(e, "ab tail", cursor: 1);
+                var fresh = Pending(e, "alpha") with { ReplacementLength = 2 };
+                Check(!e.Apply(old) && e.Apply(fresh), "cursor mismatch accepted"); State(e, "alpha tail", true, 5);
+                Press(e, Esc); State(e, "ab tail", cursor: 1);
+            });
+            Run("Grid navigation, top edge, preview takeover, two-step Enter", () =>
+            {
+                var e = Editor(h, "g"); e.Apply(Pending(e, "g1", "g2", "g3", "g4")); e.Menu.GridColumns = 2;
+                Press(e, Tab); State(e, "g1", true); Press(e, Right); State(e, "g2", true);
+                Press(e, Down); State(e, "g4", true); Press(e, Up); Press(e, Up); State(e, "g");
+                Press(e, Down); Type(e, " "); State(e, "g1 "); Press(e, 8); State(e, "g1");
+                e.Apply(Pending(e, "g1-a", "g1-b")); Press(e, Down); Press(e, Right); Press(e, Enter); State(e, "g1-b");
+                Press(e, Enter); Check(e.SubmittedLine == "g1-b", "second Enter didn't submit");
+            });
+            Run("Word deletion and Home/End take over the preview", () =>
+            {
+                var e = Editor(h, "cmd"); e.Apply(Pending(e, "cmd word", "cmd other"));
+                Press(e, Down); Press(e, 'W', true); State(e, "cmd ");
+                Press(e, 'A', true); State(e, "cmd ", cursor: 0); Press(e, 'E', true); State(e, "cmd ");
+                Press(e, Left, ctrl: true); Press(e, 'K', true); State(e, "");
+            });
+            Run("Directory Tab confirms and requests children", () =>
+            {
+                var e = Editor(h, "cd f"); var q = Pending(e);
+                var dir = new CompletionItem("foo", "foo", "foo", CompletionResultType.ProviderContainer);
+                e.Apply(q with { ReplacementIndex = 3, ReplacementLength = 1, Items = [dir] });
+                Press(e, Tab); State(e, @"cd foo\"); Check(Pending(e).InputText == @"cd foo\", "children not requested");
+            });
+            Run("History switch/undo/confirm and left-arrow takeover", () =>
+            {
+                h.Add("run old"); h.Add("run recent"); var e = Editor(h, "run"); var q = Pending(e, "runner"); e.Apply(q);
+                Press(e, Down); Press(e, 'R', true); State(e, "run recent", true);
+                Press(e, Down); State(e, "run old", true); Press(e, Esc); State(e, "run");
+                Check(e.Menu.Mode == MenuMode.CompletionGrid, "previous grid not restored");
+                Press(e, Up); Press(e, Up); State(e, "run"); Press(e, Up); Press(e, Left); Type(e, "!"); State(e, "run recen!t", cursor: 10);
+                var other = Editor(h, "run"); Press(other, 'R', true); var waiting = Pending(other, "runner");
+                Check(waiting.InputText == "run" && other.Apply(waiting), "history preview changed pending request base");
+                State(other, "run recent", true); Press(other, Enter); State(other, "run recent");
+                Press(other, Enter); Check(other.SubmittedLine == "run recent", "history confirmation submitted wrong text");
+            });
+            Run("Dismiss/cancel, pending navigation then typing, empty Ctrl+D", () =>
+            {
+                var e = Editor(h, "a"); Press(e, Down); var late = Pending(e, "abc"); Press(e, Esc);
+                Check(!e.Apply(late) && e.Menu.Mode == MenuMode.Hidden, "dismissed menu reopened"); State(e, "a");
+                Press(e, Down); Type(e, "b"); e.Apply(Pending(e, "abc")); State(e, "ab");
+                Press(e, Esc); State(e, "ab"); Press(e, Esc); State(e, "");
+                Type(e, "c"); late = Pending(e, "cd"); Press(e, 'C', true);
+                Check(e.Canceled && e.SubmittedLine == "" && !e.Apply(late), "canceled line changed");
+                var empty = Editor(h, ""); Press(empty, 'D', true); Check(empty.SubmittedLine == "exit", "empty Ctrl+D");
+            });
+            Run("ConPTY UTF-16 down/up pairs, release-only text, scalar cursor/delete", () =>
+            {
+                var e = Editor(h, "");
+                foreach (char unit in "中中😀")
+                {
+                    e.HandleKey(Key(0, unit), out _);
+                    e.FlushRequest((s, _, _, _) => Check(!char.IsHighSurrogate(s[^1]), "sent half a pair to completion"));
+                    e.HandleKey(Key(0, unit, down: false), out _);
+                }
+                State(e, "中中😀"); e.HandleKey(Key(0, '文', down: false), out _); State(e, "中中😀文");
+                Press(e, Left); Press(e, Left); State(e, "中中😀文", cursor: 2);
+                Press(e, Right); Press(e, 8); State(e, "中中文", cursor: 2);
+                Type(e, "😀"); var q = Pending(e, "x");
+                Check(e.Apply(q with { ReplacementIndex = 3, ReplacementLength = 1 }) &&
+                    e.Menu.Mode == MenuMode.Hidden && !e.AwaitingCompletion, "bad surrogate range did not resolve as an empty result");
+                Press(e, Left); Press(e, 46); State(e, "中中文", cursor: 2);
+            });
+            Run("OS batch stops at submission, repeated Enter and Ctrl+C/D boundaries", () =>
+            {
+                InputRecord Rec(KeyEventRecord k) => new() { EventType = ConsoleModeScope.KeyEventType, KeyEvent = k };
+                var batch = "one".Select(c => Rec(Key(0, c))).Append(Rec(Key(Enter, repeat: 2)))
+                    .Concat("two".Select(c => Rec(Key(0, c)))).Append(Rec(Key(Enter))).ToArray();
+                int n = ConsoleModeScope.ReadablePrefix(batch); Check(n == 4, "prefetched the next command");
+                var first = Editor(h, ""); ushort rem = 0;
+                foreach (var r in batch[..n]) first.HandleKey(r.KeyEvent, out rem);
+                Check(first.SubmittedLine == "one" && rem == 1, "lost a repeated terminator");
+                ConsoleModeScope.CarryBoundaryRepeat(batch[n-1], rem);
+                using var scope = new ConsoleModeScope(); var carry = new InputRecord[1];
+                Check(scope.WaitForInputOrWake(0) == 0 && scope.DrainConsoleEvents(carry) == 1, "repeat not available to next reader");
+                var second = Editor(h, ""); second.HandleKey(carry[0].KeyEvent, out rem); Check(second.SubmittedLine == "" && rem == 0, "extra Enter not consumed once");
+                var third = Editor(h, ""); foreach (var r in batch[n..]) third.HandleKey(r.KeyEvent, out _);
+                Check(third.SubmittedLine == "two", "lost input after Enter");
+                foreach (char c in "CD") Check(ConsoleModeScope.ReadablePrefix([Rec(Key(c, ctrl:true)), batch[0]]) == 1, "read past Ctrl+" + c);
+            });
+            Run("Isolated single-line history, exact whitespace/backticks, no flattened multiline", () =>
+            {
+                Check(HistoryStore.GetDefaultHistoryPath() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl"), "unexpected default history");
+                const string exact = "  echo `literal`  "; h.Add(exact); h.Add("first # note\nsecond");
+                File.AppendAllText(file, JsonSerializer.Serialize("first # note\r\nsecond") + "\ninvalid json\n");
+                var reload = new HistoryStore(file); Check(reload.Search("literal").Single() == exact, "changed command text");
+                Check(reload.Search("first").Count == 0 && reload.Search("second").Count == 0, "offered a multiline fragment");
+            });
+            return passed.ToArray();
+        }
+        finally { File.Delete(file); }
+    }
+
+    // The driver waits for the actual completer to start, not for a guessed delay.
+    public static void CancelRunning(ManualResetEventSlim entered)
+    {
+        using var engine = new CompletionEngine();
+        var driver = Task.Run(() =>
+        {
+            try
+            {
+                engine.Request("dotnet phase1a", 14, 1);
+                Check(entered.Wait(TimeSpan.FromSeconds(5)), "slow provider did not start");
+                engine.Request("dotnet fresh", 12, 2);
+            }
+            finally { engine.SignalShutdown(); }
+        });
+        int published = 0;
+        engine.RunHostLoop(_ => published++);
+        driver.GetAwaiter().GetResult();
+        Check(published == 0, "published a result after shutdown");
+    }
+}

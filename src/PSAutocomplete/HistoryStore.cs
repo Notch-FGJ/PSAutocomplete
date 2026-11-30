@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 
 namespace PSAutocomplete;
 
@@ -16,20 +17,23 @@ internal sealed class HistoryStore
 
     public static string GetDefaultHistoryPath()
     {
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        return Path.Combine(appData, "Microsoft", "Windows", "PowerShell", "PSReadLine", "ConsoleHost_history.txt");
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(local, "PSAutocomplete", "history.jsonl");
     }
+
+    // One JSON string per line preserves whitespace and literal backticks. The
+    // single-line editor never offers a flattened version of a multiline command.
+    private static bool CanRecall(string? text) => !string.IsNullOrWhiteSpace(text) && !text.Contains('\r') && !text.Contains('\n');
 
     public void Add(string command)
     {
-        string trimmed = command.Trim();
-        if (string.IsNullOrEmpty(trimmed))
-            return;
+        if (!CanRecall(command)) return;
 
         lock (_lock)
         {
-            if (_entries.Count == 0 || !string.Equals(_entries[^1], trimmed, StringComparison.Ordinal))
-                _entries.Add(trimmed);
+            if (_entries.Count > 0 && string.Equals(_entries[^1], command, StringComparison.Ordinal)) return;
+            _entries.Add(command);
+            if (_entries.Count > 5000) _entries.RemoveAt(0);
 
             try
             {
@@ -37,8 +41,7 @@ internal sealed class HistoryStore
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
 
-                string encoded = trimmed.Replace("\r\n", "\n").Replace("\n", "`\n");
-                File.AppendAllText(_historyPath, encoded + Environment.NewLine, new UTF8Encoding(false));
+                File.AppendAllText(_historyPath, JsonSerializer.Serialize(command) + Environment.NewLine);
             }
             catch
             {
@@ -98,22 +101,14 @@ internal sealed class HistoryStore
 
         try
         {
-            var sb = new StringBuilder();
-            foreach (string rawLine in File.ReadLines(_historyPath, Encoding.UTF8))
+            foreach (string line in File.ReadLines(_historyPath, Encoding.UTF8))
             {
-                if (rawLine.EndsWith('`'))
+                try
                 {
-                    sb.Append(rawLine.AsSpan(0, rawLine.Length - 1));
-                    sb.Append('\n');
-                    continue;
+                    string? entry = JsonSerializer.Deserialize<string>(line);
+                    if (CanRecall(entry)) _entries.Add(entry!);
                 }
-
-                string full = sb.Length > 0 ? sb.Append(rawLine).ToString() : rawLine;
-                sb.Clear();
-
-                string cleaned = full.Replace("\r", string.Empty).Replace('\n', ' ').Trim();
-                if (!string.IsNullOrEmpty(cleaned))
-                    _entries.Add(cleaned);
+                catch (JsonException) { } // Skip a malformed record, not the remainder of the file.
             }
 
             if (_entries.Count > 5000)

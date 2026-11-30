@@ -40,15 +40,16 @@ internal sealed class MenuState
     public void Hide()
     {
         Mode = MenuMode.Hidden;
+        Completions = null;
         SelectedIndex = -1;
         ScrollTopRow = 0;
     }
 
-    public bool RestoreCompletionPreview(string currentText)
+    public bool RestoreCompletionPreview(long revision, string text, int cursor)
     {
         if (Completions is not null
             && Completions.Items.Count > 0
-            && string.Equals(Completions.InputText, currentText, StringComparison.Ordinal))
+            && Completions.Matches(revision, text, cursor))
         {
             Mode = MenuMode.CompletionGrid;
             SelectedIndex = -1;
@@ -110,7 +111,7 @@ internal sealed class MenuState
 
     public bool EnterCompletionSelection()
     {
-        if (Completions is null || Completions.Items.Count == 0)
+        if (Mode != MenuMode.CompletionGrid || Completions is null || Completions.Items.Count == 0)
             return false;
 
         Mode = MenuMode.CompletionGrid;

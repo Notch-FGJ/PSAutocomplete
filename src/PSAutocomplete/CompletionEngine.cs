@@ -14,7 +14,18 @@ internal sealed record CompletionSnapshot(
     int Cursor,
     int ReplacementIndex,
     int ReplacementLength,
-    IReadOnlyList<CompletionItem> Items);
+    IReadOnlyList<CompletionItem> Items)
+{
+    public bool Matches(long revision, string text, int cursor) => Revision == revision && Cursor == cursor
+        && string.Equals(InputText, text, StringComparison.Ordinal);
+
+    public bool HasValidRange => Items.Count == 0 || (ReplacementIndex >= 0 && ReplacementIndex <= InputText.Length &&
+        ReplacementLength >= 0 && ReplacementLength <= InputText.Length - ReplacementIndex &&
+        !SplitsPair(InputText, ReplacementIndex) && !SplitsPair(InputText, ReplacementIndex + ReplacementLength));
+
+    private static bool SplitsPair(string text, int index) => index > 0 && index < text.Length
+        && char.IsSurrogatePair(text[index - 1], text[index]);
+}
 
 internal sealed class CompletionEngine : IDisposable
 {
@@ -27,9 +38,8 @@ internal sealed class CompletionEngine : IDisposable
     private CompletionRequest? _pending;
     private PowerShell? _activePs;
     private volatile bool _shutdown;
-    private volatile bool _isBusy;
 
-    public bool IsBusy => _isBusy;
+    public bool IsShutdown => _shutdown;
 
     public void Request(string text, int cursor, long revision, bool allowEmpty = false)
     {
@@ -45,25 +55,25 @@ internal sealed class CompletionEngine : IDisposable
 
     public void SignalShutdown()
     {
-        _shutdown = true;
-        _shutdownEvent.Set();
-        _requestSignal.Set();
-
         PowerShell? ps;
         lock (_lock)
         {
+            if (_shutdown) return;
+            _shutdown = true;
             ps = _activePs;
         }
-        if (ps is not null)
+        _shutdownEvent.Set();
+        _requestSignal.Set();
+        if (ps is not null) Stop(ps);
+    }
+
+    private static void Stop(PowerShell ps)
+    {
+        try { ps.Stop(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            try
-            {
-                ps.Stop();
-            }
-            catch
-            {
-                // Ignore race when pipeline is already finishing.
-            }
+            // Stop races normal pipeline completion/disposal. In particular, do
+            // not let a stop failure escape the invocation-state worker thread.
         }
     }
 
@@ -73,6 +83,7 @@ internal sealed class CompletionEngine : IDisposable
     /// </summary>
     public void RunHostLoop(Action<CompletionSnapshot> onResult)
     {
+        PSVariableIntrinsics? variables = null;
         while (!_shutdown)
         {
             _requestSignal.WaitOne();
@@ -100,23 +111,28 @@ internal sealed class CompletionEngine : IDisposable
                 continue;
             }
 
-            _isBusy = true;
-            try
-            {
-                var snapshot = ExecuteNativeCompletion(r);
-                if (!_shutdown && snapshot is not null)
-                    onResult(snapshot);
-            }
-            finally
-            {
-                _isBusy = false;
-            }
+            // CurrentRunspace is intentional: restore the real global variable (including
+            // its absence), not a local shadow in an individual CLI completer.
+            variables ??= ((EngineIntrinsics)ScriptBlock.Create("$ExecutionContext").Invoke()[0].BaseObject).SessionState.PSVariable;
+            var snapshot = ExecuteNativeCompletion(r, variables);
+            if (!_shutdown && snapshot is not null)
+                onResult(snapshot);
         }
     }
 
-    private CompletionSnapshot? ExecuteNativeCompletion(CompletionRequest req)
+    private CompletionSnapshot? ExecuteNativeCompletion(CompletionRequest req, PSVariableIntrinsics variables)
     {
+        const string exitCode = "global:LASTEXITCODE";
+        var original = variables.Get(exitCode);
+        object? saved = original?.Value;
         using var ps = PowerShell.Create(RunspaceMode.CurrentRunspace);
+        // Stop can race the transition from NotStarted to Running. Never stop a
+        // pipeline synchronously from its own invocation-state callback.
+        ps.InvocationStateChanged += (_, args) =>
+        {
+            if (_shutdown && args.InvocationStateInfo.State == PSInvocationState.Running)
+                ThreadPool.QueueUserWorkItem(_ => Stop(ps));
+        };
         lock (_lock)
         {
             if (_shutdown)
@@ -153,12 +169,16 @@ internal sealed class CompletionEngine : IDisposable
                 cc.ReplacementLength,
                 items);
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return null;
+            // A broken third-party provider must not end the user's input loop.
+            return new CompletionSnapshot(req.Revision, req.Text, req.Cursor, req.Cursor, 0, []);
         }
         finally
         {
+            var current = variables.Get(exitCode);
+            if (original is null && current is not null) variables.Remove(exitCode);
+            else if (original is not null && (current is null || !Equals(saved, current.Value))) variables.Set(exitCode, saved);
             lock (_lock)
             {
                 if (ReferenceEquals(_activePs, ps))

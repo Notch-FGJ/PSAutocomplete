@@ -20,23 +20,22 @@ internal sealed class LineBuffer
     {
         _sb.Clear();
         _sb.Append(text);
-        Cursor = Math.Clamp(cursor ?? _sb.Length, 0, _sb.Length);
+        Cursor = BoundaryAtOrBefore(Math.Clamp(cursor ?? _sb.Length, 0, _sb.Length));
     }
 
-    public void Insert(char ch)
+    public void Insert(string text)
     {
-        if (ch < ' ' && ch != '\t')
-            return;
-        _sb.Insert(Cursor, ch);
-        Cursor++;
+        _sb.Insert(Cursor, text);
+        Cursor += text.Length;
     }
 
     public bool Backspace()
     {
         if (Cursor <= 0)
             return false;
-        _sb.Remove(Cursor - 1, 1);
-        Cursor--;
+        int end = Cursor;
+        MoveLeft();
+        _sb.Remove(Cursor, end - Cursor);
         return true;
     }
 
@@ -44,7 +43,7 @@ internal sealed class LineBuffer
     {
         if (Cursor >= _sb.Length)
             return false;
-        _sb.Remove(Cursor, 1);
+        _sb.Remove(Cursor, NextBoundary(Cursor) - Cursor);
         return true;
     }
 
@@ -52,15 +51,15 @@ internal sealed class LineBuffer
     {
         if (Cursor <= 0)
             return false;
-        Cursor--;
+        Cursor = BoundaryAtOrBefore(Cursor - 1);
         return true;
     }
 
     public bool MoveRight()
     {
-        if (Cursor >= _sb.Length)
+        if (Cursor >= Length)
             return false;
-        Cursor++;
+        Cursor = NextBoundary(Cursor);
         return true;
     }
 
@@ -123,11 +122,19 @@ internal sealed class LineBuffer
     public void ReplaceRange(int startIndex, int length, string replacement)
     {
         int clampedStart = Math.Clamp(startIndex, 0, _sb.Length);
-        int clampedLen = Math.Clamp(length, 0, _sb.Length - clampedStart);
-        _sb.Remove(clampedStart, clampedLen);
+        int end = clampedStart + Math.Clamp(length, 0, _sb.Length - clampedStart);
+        clampedStart = BoundaryAtOrBefore(clampedStart);
+        end = length <= 0 ? clampedStart : SplitsPair(end) ? end + 1 : end;
+        _sb.Remove(clampedStart, end - clampedStart);
         _sb.Insert(clampedStart, replacement);
         Cursor = clampedStart + replacement.Length;
     }
+
+    private bool SplitsPair(int index) => index > 0 && index < Length
+        && char.IsSurrogatePair(_sb[index - 1], _sb[index]);
+
+    private int BoundaryAtOrBefore(int index) => SplitsPair(index) ? index - 1 : index;
+    private int NextBoundary(int index) => SplitsPair(index + 1) ? index + 2 : index + 1;
 
     private static bool IsWordSeparator(char c) =>
         char.IsWhiteSpace(c) || c is '\\' or '/' or '.' or '-' or '_' or '=' or ':' or ';' or '|' or '(' or ')' or '"' or '\'';

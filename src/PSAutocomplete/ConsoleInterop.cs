@@ -19,6 +19,11 @@ internal struct KeyEventRecord
     [FieldOffset(8)] public ushort wVirtualScanCode;
     [FieldOffset(10)] public char UnicodeChar;
     [FieldOffset(12)] public uint dwControlKeyState;
+
+    public readonly bool Ctrl => (dwControlKeyState & (ConsoleModeScope.LeftCtrlPressed | ConsoleModeScope.RightCtrlPressed)) != 0;
+    public readonly bool Alt => (dwControlKeyState & (ConsoleModeScope.LeftAltPressed | ConsoleModeScope.RightAltPressed)) != 0;
+    public readonly bool IsCtrl(char letter) => Ctrl && !Alt && (wVirtualKeyCode == letter || UnicodeChar == letter - '@');
+    public readonly bool MayEndLine => bKeyDown != 0 && (wVirtualKeyCode == 0x0D || IsCtrl('C') || IsCtrl('D'));
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -57,7 +62,9 @@ internal sealed class ConsoleModeScope : IDisposable
     private readonly bool _hasOutMode;
     private bool _disposed;
 
-    public nint InputHandle => _inHandle;
+    // A single INPUT_RECORD may encode several Enters. Only its unused repeats
+    // are carried between readers; subsequent records stay in the OS queue.
+    private static InputRecord? _repeatedBoundary;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern nint GetStdHandle(int nStdHandle);
@@ -68,8 +75,8 @@ internal sealed class ConsoleModeScope : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleMode(nint hConsoleHandle, uint dwMode);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNumberOfConsoleInputEvents(nint hConsoleInput, out uint lpcNumberOfEvents);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool PeekConsoleInputW(nint hConsoleInput, [Out] InputRecord[] buffer, uint length, out uint read);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ReadConsoleInputW(
@@ -110,26 +117,50 @@ internal sealed class ConsoleModeScope : IDisposable
 
     public int WaitForInputOrWake(nint wakeEventHandle, uint timeoutMs = 100)
     {
+        if (_repeatedBoundary.HasValue)
+            return 0;
         nint[] handles = [_inHandle, wakeEventHandle];
         uint res = WaitForMultipleObjects(2, handles, false, timeoutMs);
         return res switch
         {
             0 => 0,      // Console input ready
             1 => 1,      // UI wake event signaled
-            _ => -1,     // Timeout or error
+            0xFFFFFFFF => throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()),
+            _ => -1,     // Timeout
         };
     }
 
     public int DrainConsoleEvents(InputRecord[] buffer)
     {
-        if (!GetNumberOfConsoleInputEvents(_inHandle, out uint pending) || pending == 0)
-            return 0;
+        if (_repeatedBoundary is { } repeat)
+        {
+            _repeatedBoundary = null;
+            buffer[0] = repeat;
+            return 1;
+        }
 
-        uint toRead = (uint)Math.Min(buffer.Length, (int)pending);
-        if (!ReadConsoleInputW(_inHandle, buffer, toRead, out uint read))
+        if (!PeekConsoleInputW(_inHandle, buffer, (uint)buffer.Length, out uint peeked))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        int count = ReadablePrefix(buffer.AsSpan(0, (int)peeked));
+        if (count == 0)
             return 0;
-
+        if (!ReadConsoleInputW(_inHandle, buffer, (uint)count, out uint read))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         return (int)read;
+    }
+
+    internal static int ReadablePrefix(ReadOnlySpan<InputRecord> records)
+    {
+        for (int i = 0; i < records.Length; i++)
+            if (records[i].EventType == KeyEventType && records[i].KeyEvent.MayEndLine)
+                return i + 1;
+        return records.Length;
+    }
+
+    internal static void CarryBoundaryRepeat(InputRecord record, ushort remaining)
+    {
+        record.KeyEvent.wRepeatCount = remaining;
+        _repeatedBoundary = record;
     }
 
     public void Dispose()
