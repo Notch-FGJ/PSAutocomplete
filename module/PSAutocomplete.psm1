@@ -78,6 +78,29 @@ function Set-PSAutocompleteOption {
     $script:session.Configure((ConvertTo-Json -InputObject $Option -Depth 12 -Compress -WarningAction Stop))
 }
 
+function Register-PSAutocompleteSpec {
+    [CmdletBinding(DefaultParameterSetName='File')]
+    param(
+        [Parameter(Mandatory,Position=0,ParameterSetName='File')][string]$Path,
+        [Parameter(Mandatory,ParameterSetName='Data')][hashtable]$Spec,
+        [switch]$Force
+    )
+    if ($PSCmdlet.ParameterSetName -eq 'File') {
+        $file = Get-Item -LiteralPath $Path
+        if ($file -isnot [IO.FileInfo] -or $file.Extension -ne '.json' -or $file.Length -gt 1MB) { throw 'Expected a CLI spec .json file of at most 1 MiB.' }
+        $json = [IO.File]::ReadAllText($file.FullName)
+    } else { $json = ConvertTo-Json -InputObject $Spec -Depth 32 -Compress -WarningAction Stop }
+    $script:session.RegisterSpec($json, $Force.IsPresent)
+}
+function Get-PSAutocompleteSpec {
+    [CmdletBinding()] param()
+    $script:session.GetSpecs()
+}
+function Unregister-PSAutocompleteSpec {
+    [CmdletBinding()] param([Parameter(Mandatory,Position=0)][string]$Name)
+    $script:session.UnregisterSpec($Name)
+}
+
 $ExecutionContext.SessionState.Module.OnRemove = { Disable-PSAutocomplete }
-Export-ModuleMember -Function Enable-PSAutocomplete,Disable-PSAutocomplete,Get-PSAutocompleteOption,Set-PSAutocompleteOption
+Export-ModuleMember -Function Enable-PSAutocomplete,Disable-PSAutocomplete,Get-PSAutocompleteOption,Set-PSAutocompleteOption,Register-PSAutocompleteSpec,Get-PSAutocompleteSpec,Unregister-PSAutocompleteSpec
 Enable-PSAutocomplete

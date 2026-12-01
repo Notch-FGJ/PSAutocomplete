@@ -3,7 +3,8 @@ using System.Management.Automation;
 namespace PSAutocomplete;
 
 // Owned by the input thread. Navigation changes the preview, not the edit revision.
-internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard = null, EditorOptions? options = null)
+internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard = null, EditorOptions? options = null,
+                                 FastCompletion? fast = null, ICompletionObserver? observer = null)
 {
     public LineBuffer Buffer { get; } = new();
     public MenuState Menu { get; } = new();
@@ -30,6 +31,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private void Invalidate(bool request, bool select = false)
     {
         _revision++;
+        if (request) observer?.Edited(_revision, Buffer.Text, Buffer.Cursor);
         ShowSecondaryHistory = request && Buffer.Length > 0;
         _requestDue = _awaiting = request && Buffer.Length > 0;
         // Keep the visible grid steady during refresh, but make it display-only.
@@ -40,25 +42,43 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     }
 
     // Invalidate at each edit, but send only the final request for the OS input batch.
-    public void FlushRequest(Action<string, int, long, bool> send)
+    public void FlushRequest(Action<CompletionRequest> send)
     {
-        if (!_requestDue || Finished)
-            return;
+        if (!_requestDue || Finished) return;
         _requestDue = false;
-        send(BaseText, BaseCursor, _revision, _selectOnArrival);
+        var q = new CompletionRequest(BaseText, BaseCursor, _revision, _selectOnArrival);
+        long start = observer is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+        PathQuery? path = null;
+        var first = fast?.Complete(q, out path);
+        observer?.Computed(_revision, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        if (_options.NativeCompletion) send(q with { Path = path });
+        _awaiting = _options.NativeCompletion;
+        if (first is { Items.Count: > 0 } || !_awaiting)
+            Publish(first ?? new(q.Revision, q.Text, q.Cursor, q.Cursor, 0, []), false);
     }
 
     public bool Apply(CompletionSnapshot snap)
     {
-        if (Finished || !_awaiting || !snap.Matches(_revision, BaseText, BaseCursor))
-            return false;
-        if (!snap.HasValidRange) snap = snap with { Items = [] };
-        bool select = _selectOnArrival && Menu.Mode != MenuMode.HistoryList;
-        _requestDue = _awaiting = _selectOnArrival = false;
-        Menu.UpdateCompletions(snap, select);
-        if (select && Menu.HasSelection)
-            Preview();
+        if (Finished || !_awaiting || !snap.Matches(_revision, BaseText, BaseCursor)) return false;
+        snap = snap.Validated();
+        var first = Menu.Completions;
+        bool append = first is { Items.Count: > 0 } && first.Matches(_revision, BaseText, BaseCursor);
+        _requestDue = _awaiting = false;
+        Publish(append ? first!.Append(snap, _options.AutoAppendDirectorySeparator) : snap, append);
         return true;
+    }
+
+    private void Publish(CompletionSnapshot snap, bool keepSelection)
+    {
+        bool select = _selectOnArrival && Menu.Mode != MenuMode.HistoryList;
+        _selectOnArrival = false;
+        Menu.UpdateCompletions(snap, select, keepSelection);
+        if (select && Menu.HasSelection) Preview();
+    }
+
+    internal void GridWritten()
+    {
+        if (CurrentGrid) observer?.Visible(_revision);
     }
 
     private bool CurrentGrid => Menu.Mode == MenuMode.CompletionGrid &&
@@ -75,12 +95,9 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
             Buffer.SetText(entry);
         else if (Menu.GetSelectedCompletion() is { } item && Menu.Completions is { } snap)
         {
-            string text = LineBuffer.NormalizeNewlines(item.CompletionText);
-            if (_options.AutoAppendDirectorySeparator && item.ResultType == CompletionResultType.ProviderContainer && !text.EndsWith('\\') &&
-                !text.EndsWith('/') && !text.EndsWith('\'') && !text.EndsWith('"'))
-                text += "\\";
+            var range = snap.RangeOf(item);
             Buffer.Restore(_origin.Value);
-            Buffer.ReplaceRange(snap.ReplacementIndex, snap.ReplacementLength, text);
+            Buffer.ReplaceRange(range.Start, range.Length, item.InsertText(_options.AutoAppendDirectorySeparator));
         }
     }
 
@@ -95,7 +112,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     {
         if (!Menu.HasSelection || (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid)) { UndoPreview(); return; }
         bool execute = enter && (_options.EnterBehaviorWhenSelected == EnterBehavior.ConfirmAndExecute ||
-            (_options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly && Menu.Mode == MenuMode.HistoryList));
+            (_options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly && (Menu.Mode == MenuMode.HistoryList || Menu.GetSelectedCompletion()?.ResultType == CompletionResultType.History)));
         if (!_options.LiveInsertOnNavigate) Preview(confirm: true);
         if (_origin is { } state && state.Text != Buffer.Text) _journal.Record(state);
         _origin = null;

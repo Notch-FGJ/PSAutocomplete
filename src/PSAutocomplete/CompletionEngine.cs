@@ -2,35 +2,8 @@ using System.Management.Automation;
 
 namespace PSAutocomplete;
 
-internal sealed record CompletionItem(
-    string CompletionText,
-    string ListItemText,
-    string ToolTip,
-    CompletionResultType ResultType);
-
-internal sealed record CompletionSnapshot(
-    long Revision,
-    string InputText,
-    int Cursor,
-    int ReplacementIndex,
-    int ReplacementLength,
-    IReadOnlyList<CompletionItem> Items)
+internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : IDisposable
 {
-    public bool Matches(long revision, string text, int cursor) => Revision == revision && Cursor == cursor
-        && string.Equals(InputText, text, StringComparison.Ordinal);
-
-    public bool HasValidRange => Items.Count == 0 || (ReplacementIndex >= 0 && ReplacementIndex <= InputText.Length &&
-        ReplacementLength >= 0 && ReplacementLength <= InputText.Length - ReplacementIndex &&
-        !SplitsPair(InputText, ReplacementIndex) && !SplitsPair(InputText, ReplacementIndex + ReplacementLength));
-
-    private static bool SplitsPair(string text, int index) => index > 0 && index < text.Length
-        && char.IsSurrogatePair(text[index - 1], text[index]);
-}
-
-internal sealed class CompletionEngine : IDisposable
-{
-    private readonly record struct CompletionRequest(string Text, int Cursor, long Revision, bool AllowEmpty);
-
     private readonly object _lock = new();
     private readonly AutoResetEvent _requestSignal = new(false);
     private readonly ManualResetEventSlim _shutdownEvent = new(false);
@@ -42,14 +15,12 @@ internal sealed class CompletionEngine : IDisposable
     public bool IsShutdown => _shutdown;
 
     public void Request(string text, int cursor, long revision, bool allowEmpty = false)
-    {
-        if (_shutdown)
-            return;
+        => Request(new CompletionRequest(text, cursor, revision, allowEmpty));
 
-        lock (_lock)
-        {
-            _pending = new CompletionRequest(text, cursor, revision, allowEmpty);
-        }
+    public void Request(CompletionRequest request)
+    {
+        if (_shutdown) return;
+        lock (_lock) _pending = request;
         _requestSignal.Set();
     }
 
@@ -149,25 +120,25 @@ internal sealed class CompletionEngine : IDisposable
                 powershell: ps);
 
             var items = new List<CompletionItem>(cc.CompletionMatches.Count);
-            foreach (CompletionResult match in cc.CompletionMatches)
-            {
-                string listText = string.IsNullOrEmpty(match.ListItemText)
-                    ? match.CompletionText
-                    : match.ListItemText;
-                items.Add(new CompletionItem(
-                    match.CompletionText,
-                    listText,
-                    match.ToolTip ?? string.Empty,
-                    match.ResultType));
-            }
+            foreach (CompletionResult match in cc.CompletionMatches) items.Add(CompletionItem.FromNative(match));
 
-            return new CompletionSnapshot(
-                req.Revision,
-                req.Text,
-                req.Cursor,
-                cc.ReplacementIndex,
-                cc.ReplacementLength,
-                items);
+            var result = new CompletionSnapshot(req.Revision, req.Text, req.Cursor, cc.ReplacementIndex, cc.ReplacementLength, items);
+            // Declared path slots use the host's current PowerShell provider/location. The prefix is
+            // passed as data, never as script; reuse the cancellable pipeline and exit-code guard.
+            if (!_shutdown && req.Path is { } path && path.Range.Valid(req.Text) &&
+                !(new EditRange(cc.ReplacementIndex, cc.ReplacementLength) == path.Range &&
+                  items.Any(i => i.ResultType is CompletionResultType.ProviderItem or CompletionResultType.ProviderContainer)))
+            {
+                try
+                {
+                    ps.Commands.Clear();
+                    ps.AddScript("param($prefix) [System.Management.Automation.CompletionCompleters]::CompleteFilename($prefix)", useLocalScope: true).AddArgument(path.Prefix);
+                    var files = ps.Invoke<CompletionResult>().Select(m => CompletionItem.FromNative(m, path.Range)).ToArray();
+                    result = result.Validated().Append(result with { Items = files }, appendDirectorySeparator);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { /* Keep ordinary native results on provider failure. */ }
+            }
+            return result;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

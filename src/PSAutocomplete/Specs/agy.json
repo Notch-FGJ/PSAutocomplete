@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "agy",
+  "description": "Antigravity CLI",
+  "options": [
+    { "name": "--help", "description": "Show help" },
+    { "name": "--mode", "choices": ["accept-edits","auto","plan"], "description": "Execution mode for this session" },
+    { "name": "--effort", "choices": ["low","medium","high","xhigh","max"], "description": "Reasoning effort" },
+    { "name": "--input-format", "choices": ["text","stream-json"] },
+    { "name": "--output-format", "choices": ["text","json","stream-json"] },
+    { "name": "--print", "value": "text", "description": "Run a single prompt non-interactively" },
+    { "name": "--add-dir", "value": "path", "description": "Add a workspace directory" },
+    { "name": "--log-file", "value": "path" },
+    { "name": "--model", "value": "native" },
+    { "name": "--project", "value": "native" },
+    { "name": "--continue" }
+  ],
+  "subcommands": [
+    {
+      "name": "mcp",
+      "description": "Manage MCP servers",
+      "subcommands": [
+        { "name": "add" },
+        { "name": "remove" },
+        { "name": "list" },
+        { "name": "enable" },
+        { "name": "disable" }
+      ]
+    },
+    {
+      "name": "conversations",
+      "description": "Manage saved conversations",
+      "subcommands": [
+        { "name": "list" },
+        { "name": "clean" },
+        { "name": "compact" }
+      ]
+    },
+    { "name": "models" },
+    { "name": "agents" },
+    { "name": "agent" },
+    { "name": "help" },
+    { "name": "plugins" },
+    { "name": "changelog" }
+  ]
+}

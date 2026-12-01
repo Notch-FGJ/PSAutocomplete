@@ -29,7 +29,7 @@ public static class Phase1A
     internal static CompletionSnapshot Pending(LineEditor e, params string[] values)
     {
         CompletionSnapshot? snap = null;
-        e.FlushRequest((text, cursor, rev, _) => snap = new(rev, text, cursor, 0, text.Length,
+        e.FlushRequest(q => snap = new(q.Revision, q.Text, q.Cursor, 0, q.Text.Length,
             values.Select(v => new CompletionItem(v, v, v, CompletionResultType.Command)).ToArray()));
         return snap ?? throw new InvalidOperationException("Expected a pending request");
     }
@@ -108,7 +108,7 @@ public static class Phase1A
                 Check(e.Menu.HistoryItems.SequenceEqual(new[] { "hello23", "hello2", "hello" }), "wrong history order");
                 Type(e, "2"); State(e, "hello2");
                 Check(e.Menu.HistoryItems.SequenceEqual(new[] { "hello23", "hello2" }) && !e.Apply(late), "history query lost to stale native results");
-                e.FlushRequest((_, _, _, _) => throw new InvalidOperationException("requested native completion during filtering"));
+                e.FlushRequest(_ => throw new InvalidOperationException("requested native completion during filtering"));
                 Press(e, Down); State(e, "hello23", true); Press(e, Esc); State(e, "hello2");
                 Press(e, 8); Press(e, 'R', true); Press(e, Down); State(e, "hello23", true);
                 Press(e, Esc); State(e, "hello"); Press(e, 'R', true); Press(e, Down); Type(e, "X"); State(e, "hello23X");
@@ -133,7 +133,7 @@ public static class Phase1A
                 foreach (char unit in "中中😀")
                 {
                     e.HandleKey(Key(0, unit), out _);
-                    e.FlushRequest((s, _, _, _) => Check(!char.IsHighSurrogate(s[^1]), "sent half a pair to completion"));
+                    e.FlushRequest(q => Check(!char.IsHighSurrogate(q.Text[^1]), "sent half a pair to completion"));
                     e.HandleKey(Key(0, unit, down: false), out _);
                 }
                 State(e, "中中😀"); e.HandleKey(Key(0, '文', down: false), out _); State(e, "中中😀文");

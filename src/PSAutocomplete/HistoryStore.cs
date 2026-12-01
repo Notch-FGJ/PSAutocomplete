@@ -103,6 +103,20 @@ internal sealed class HistoryStore
             return items;
         }
     }
+    internal List<string> CompletionPrefixes(string text)
+    {
+        var matches = new List<string>(4);
+        lock (_lock)
+        {
+            for (int i = _entries.Count - 1, stop = Math.Max(0, _entries.Count - 512); i >= stop && matches.Count < 6; i--)
+            {
+                string entry = _entries[i];
+                if (entry.Length > text.Length && entry.Length <= 4096 && entry.StartsWith(text, StringComparison.OrdinalIgnoreCase)
+                    && !matches.Contains(entry, StringComparer.Ordinal)) matches.Add(entry);
+            }
+        }
+        return matches;
+    }
     public List<string> Search(string query, int maxCount = 80)
     {
         var prefix = new List<string>(); var substring = new List<string>(); var fuzzy = new List<string>();

@@ -33,6 +33,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         return Ascii && text.Any(char.IsControl) ? line.Replace(" ↵ ", " / ") : line;
     }
 
+    private int _firstGridBodyLine;
     private int _originCol;
     private int _originRow;
     private string? _styledText;
@@ -55,7 +56,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         return _styles;
     }
 
-    public void Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory)
+    public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory)
     {
         int w = Math.Max(1, Console.WindowWidth), h = Math.Max(1, Console.WindowHeight);
         var layout = new InputLayout(buffer.Text, _originCol, w);
@@ -84,6 +85,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         }
         MoveTo(sb, col, _originRow + row - skip);
         Console.Write(sb.Append(ShowCursor).Append(EndSync).ToString());
+        return _firstGridBodyLine < menuCount;
     }
 
     private void MakeRoom(StringBuilder sb, int height, int rows)
@@ -120,6 +122,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
 
     internal List<string> BuildMenuLines(MenuState menu, bool isBusy, int winW, int winH, int availableRows, string filter, bool showHistory)
     {
+        _firstGridBodyLine = int.MaxValue;
         var lines = new List<string>();
         if (winW < 12 || availableRows <= 0) return lines;
         bool stacked = options.LayoutMode == LayoutMode.StackedSections;
@@ -234,6 +237,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) hint = hint.Replace("Tab/Enter confirm", "Tab confirm");
         lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark}{(hints ? " · " + hint : "")} ", FgBlue, winW));
 
+        if (!passive) _firstGridBodyLine = lines.Count;
         var rowSb = new StringBuilder(winW * 2);
         for (int r = startRow; r < endRow; r++)
         {

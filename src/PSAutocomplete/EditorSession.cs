@@ -9,6 +9,10 @@ public sealed class EditorSession
 {
     private EditorOptions _options = new();
     private HistoryStore? _history;
+    private readonly SpecRegistry _specs = new();
+    public void RegisterSpec(string json, bool force) => _specs.Register(json, force);
+    public void UnregisterSpec(string name) => _specs.Remove(name);
+    public SpecInfo[] GetSpecs() => _specs.List(_options);
     public string Configuration => JsonSerializer.Serialize(_options, EditorOptions.Json);
 
     public void Configure(string json)
@@ -40,7 +44,7 @@ public sealed class EditorSession
     {
         if (Console.IsInputRedirected || Console.IsOutputRedirected) return Console.ReadLine() ?? "";
         return Reader.ReadInteractiveLine(_history ??= new HistoryStore(_options.HistoryPath, _options),
-            _options.InputMode == InputMode.VT, options: _options);
+            _options.InputMode == InputMode.VT, options: _options, specs: _specs.Snapshot(_options));
     }
     internal EditorOptions Options => _options;
 }
@@ -60,6 +64,10 @@ internal sealed class EditorOptions
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
+    public bool SpecCompletion { get; set; } = true;
+    public string[] BuiltInSpecs { get; set; } = ["git", "agy"];
+    public bool HistoryCompletion { get; set; } = true;
+    public bool NativeCompletion { get; set; } = true;
     public InputMode InputMode { get; set; }
     public EnterBehavior EnterBehaviorWhenSelected { get; set; }
     public bool LiveInsertOnNavigate { get; set; } = true;
@@ -91,6 +99,8 @@ internal sealed class EditorOptions
             throw new ArgumentException("Invalid enumerated option value.");
         if (MaxRows is < 1 or > 40 || MaxColumns is < 1 or > 16 || MaxColumnWidth is < 8 or > 120 || MaxHistory is < 1 or > 100000)
             throw new ArgumentOutOfRangeException("Expected MaxRows 1..40, MaxColumns 1..16, MaxColumnWidth 8..120 and MaxHistory 1..100000.");
+        if (BuiltInSpecs.Any(s => s == null || !SpecRegistry.BuiltIns.ContainsKey(s)) || BuiltInSpecs.Distinct(StringComparer.OrdinalIgnoreCase).Count() != BuiltInSpecs.Length)
+            throw new ArgumentException("BuiltInSpecs must contain distinct built-in command names (git, agy).");
         if (!Path.IsPathFullyQualified(HistoryPath) || !string.Equals(Path.GetExtension(HistoryPath), ".jsonl", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("HistoryPath must be an absolute path to a dedicated .jsonl file.");
         HistoryPath = Path.GetFullPath(HistoryPath);

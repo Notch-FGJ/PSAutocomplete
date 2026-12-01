@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$ChildRun, [switch]$ConsoleChild)
+param([switch]$ChildRun, [switch]$ConsoleChild, [string]$CarapacePath)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -61,12 +61,78 @@ if ($ConsoleChild) {
             if ($line -cne 'module-line' -or [Console]::ReadLine() -cne 'tail') { throw "Actual module hook lost text or type-ahead: $mode" }
             [Console]::WriteLine("P2_MODULE_DONE_$mode")
         }
+        Register-PSAutocompleteSpec -Spec @{version=1;name='git';options=@(@{name='--cfg=';value='path'},@{name='--dir';value='path'},@{name='--repo';value='native'})} -Force
+        Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
+            param($wordToComplete)
+            $global:LASTEXITCODE=98
+            if ($wordToComplete -eq 'dyn') { 'dynamic-from-session' }
+            if ($wordToComplete -eq '.\sr') {
+                [Management.Automation.CompletionResult]::new('.\src','plain-path-value','ParameterValue','Literal value, not a directory edit')
+            }
+        }
+        $fixture=[IO.Directory]::CreateTempSubdirectory('psac-spec-').FullName
+        $src=[IO.Directory]::CreateDirectory((Join-Path $fixture src)).FullName
+        $spaced=Join-Path $fixture 'two words.txt'; [IO.File]::WriteAllText($spaced, '')
+        Push-Location -LiteralPath $fixture
+        try {
+            Set-PSAutocompleteOption @{ HistoryMode='Disabled'; InputMode='VT' }
+            $global:LASTEXITCODE=47
+            foreach ($kind in 'PATH','QUOTED','DISTINCT','DYNAMIC') {
+                [Console]::WriteLine("P3_${kind}_READY")
+                $line=PSConsoleHostReadLine
+                if ($kind -eq 'PATH' -and $line -cne 'git --cfg=.\src\') { throw "Declared path returned [$line]" }
+                if ($kind -eq 'DISTINCT' -and $line -cne 'git --dir .\src\') { throw "Provider path lost its distinct directory edit: [$line]" }
+                if ($kind -eq 'QUOTED' -and $line -cne "git --cfg='.\two words.txt'") { throw "Quoted path returned [$line]" }
+                if ($kind -eq 'DYNAMIC' -and $line -cne 'git --repo dynamic-from-session') { throw "Dynamic argument returned [$line]" }
+                if ($global:LASTEXITCODE -ne 47) { throw "Spec provider changed LASTEXITCODE" }
+            }
+        } finally {
+            Pop-Location; Unregister-PSAutocompleteSpec git
+            [IO.File]::Delete($spaced); [IO.Directory]::Delete($src); [IO.Directory]::Delete($fixture)
+        }
+        Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
+            param($wordToComplete)
+            if ($wordToComplete -eq 're') {
+                $global:LASTEXITCODE=23; [Console]::WriteLine('P3_BUSY_ENTERED'); Start-Sleep -Seconds 8
+                $global:phase3OldFinished=$true; 'old-native'
+            } elseif ($wordToComplete -eq 'sta') {
+                if ($global:phase3Delay) { Start-Sleep -Milliseconds $global:phase3Delay }
+                [Management.Automation.CompletionResult]::new('status','status','ParameterValue','Duplicate of static status')
+                [Management.Automation.CompletionResult]::new('phase3-native','phase3-native','ParameterValue','User provider')
+            }
+        }
+        $global:phase3OldFinished=$false; $global:LASTEXITCODE=47
+        [Console]::WriteLine('P3_BUSY_READY')
+        $line=PSConsoleHostReadLine
+        if ($line -cne 'git remote get-url' -or $global:phase3OldFinished -or $global:LASTEXITCODE -ne 47) { throw "No usable new revision while native was busy: [$line]" }
+        [Console]::WriteLine('P3_BUSY_PASS')
+        foreach ($i in 0..10) {
+            $global:phase3Delay = if ($i -gt 5) { 180 } else { 0 }
+            [Console]::WriteLine("P3_READY_$($i)_")
+            $sample = [PSAutocomplete.Tests.Phase3]::TimedPrompt($file)
+            [Console]::WriteLine("P3_SAMPLE:$($sample):P3_END")
+        }
+        if ($CarapacePath) {
+            # Explicit opt-in to the official executable's single-command bootstrap, in this throwaway child only.
+            $app=Get-Item -LiteralPath $CarapacePath
+            if ($app -isnot [IO.FileInfo] -or $app.Name -ine 'carapace.exe') { throw 'Expected a trusted carapace.exe path' }
+            $env:PATH=$app.DirectoryName+[IO.Path]::PathSeparator+$env:PATH
+            $registration=(& $app.FullName git powershell | Out-String)
+            if ($LASTEXITCODE -ne 0 -or !$registration.Trim()) { throw 'Failed to get carapace git registration' }
+            . ([scriptblock]::Create($registration))
+            $global:LASTEXITCODE=47
+            [Console]::WriteLine('P3_BRIDGE_READY')
+            $line=PSConsoleHostReadLine
+            if ($line -cne 'git stage ' -or $global:LASTEXITCODE -ne 47) { throw "Bridge edit/host state: [$line], $global:LASTEXITCODE" }
+            [Console]::WriteLine('P3_BRIDGE_PASS')
+        }
     } finally { [IO.File]::Delete($file) }
     [Console]::WriteLine('P1A_CONSOLE_PASS'); exit 0
 }
 [PSAutocomplete.Tests.Phase1A]::Replay() | ForEach-Object { "PASS $_" }
 [PSAutocomplete.Tests.Phase1B]::Replay() | ForEach-Object { "PASS $_" }
 [PSAutocomplete.Tests.Phase2]::Replay() | ForEach-Object { "PASS $_" }
+[PSAutocomplete.Tests.Phase3]::Replay() | ForEach-Object { "PASS $_" }
 
 $cases = @('Get-Ch', 'dotnet bu')
 foreach ($cli in @{ uv = 'uv run --a'; fd = 'fd --ex'; rg = 'rg --co' }.GetEnumerator()) {

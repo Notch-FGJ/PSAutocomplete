@@ -16,15 +16,16 @@ public static class Reader
         return ReadInteractiveLine(SharedHistory.Value, vtInput);
     }
 
-    internal static string ReadInteractiveLine(HistoryStore history, bool vtInput = false, ITextClipboard? clipboard = null, EditorOptions? options = null)
+    internal static string ReadInteractiveLine(HistoryStore history, bool vtInput = false, ITextClipboard? clipboard = null, EditorOptions? options = null,
+                                               ICompletionObserver? observer = null, IReadOnlyDictionary<string,CliSpec>? specs = null)
     {
         options ??= new();
         using var console = new ConsoleModeScope(vtInput);
-        using var engine = new CompletionEngine();
+        using var engine = new CompletionEngine(options.AutoAppendDirectorySeparator);
         using var wake = new AutoResetEvent(false);
         var renderer = new TerminalRenderer(options, history);
         renderer.CaptureOrigin();
-        var editor = new LineEditor(history, clipboard ?? WindowsClipboard.Instance, options);
+        var editor = new LineEditor(history, clipboard ?? WindowsClipboard.Instance, options, new FastCompletion(history, options, specs ?? new SpecRegistry().Snapshot(options)), observer);
         var vt = vtInput ? new VtInputDecoder(editor) : null;
         CompletionSnapshot? latest = null;
         ExceptionDispatchInfo? inputError = null;
@@ -39,7 +40,8 @@ public static class Reader
                 {
                     if (Interlocked.Exchange(ref latest, null) is { } snap)
                         dirty |= editor.Apply(snap);
-                    if (dirty) renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory);
+                    if (dirty && renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory) && observer is not null)
+                        editor.GridWritten();
                     dirty = false;
                     int ready = console.WaitForInputOrWake(wake.SafeWaitHandle.DangerousGetHandle(), (uint)(vt?.WaitMilliseconds ?? 80));
                     if (ready != 0)
@@ -74,7 +76,7 @@ public static class Reader
         inputThread.Start();
         try
         {
-            engine.RunHostLoop(snap => { Interlocked.Exchange(ref latest, snap); wake.Set(); });
+            engine.RunHostLoop(snap => { observer?.NativeReady(snap.Revision); Interlocked.Exchange(ref latest, snap); wake.Set(); });
         }
         finally
         {

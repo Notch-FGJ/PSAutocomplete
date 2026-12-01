@@ -2,7 +2,7 @@
 
 运行在 Windows `pwsh` 进程内的实时补全与行编辑模块。直接接管 `PSConsoleHostReadLine`，在提示符下方显示类似 `zsh-autocomplete` 的多列候选，不需要外层 PTY 代理。
 
-**当前实现：Phase 2（模块化与配置）。** 可导入当前会话、停用并恢复原来的读行函数。默认键位、单面板、Mocha 配色和独立历史保持 Phase 1B 的行为。常规模块不改 prompt、编码、profile 或用户的补全器；旧的独立演示入口仍可用。
+**当前实现：Phase 3（两阶段补全与声明式 CLI Spec）。** 默认先显示静态 `git` / `agy` 和内存历史候选，再补上当前 PowerShell 会话的原生结果。保留已验收的读行接管/恢复、键位、主题、布局和历史交互。模块不改 prompt、编码、profile 或已有的补全器；独立演示入口仍可用。
 
 | 已验证环境 | 证据范围 |
 | :--- | :--- |
@@ -44,9 +44,9 @@
 独立演示: Start-Poc.ps1 -> pwsh -NoProfile -> Host.ps1 -> 同一模块 (+ 演示提示符和补全器)
 
 输入 / 绘制线程                               宿主线程 (当前 Runspace)
-ReadConsoleInputW -> 编辑缓冲区               等待请求，保留一个待处理槽位
-                    -- 文本、光标、Revision -> CommandCompletion.CompleteInput
-菜单预览、语法高亮  <- 候选、替换范围、Revision --
+ReadConsoleInputW -> 编辑 -> Spec/内存历史     等待请求，保留一个待处理槽位
+当前版本快候选可选  -- 文本、光标、Revision -> CommandCompletion.CompleteInput / 可选路径提供者
+菜单预览不变        <- 同版本原生结果按项合并 --
 VT 绘制
 ```
 
@@ -66,7 +66,10 @@ PSAutocomplete/
     ├── EditorSession.cs           # 每个模块实例的配置快照和历史生命周期
     ├── KeyBindings.cs / Palette.cs # 由两种输入路径共用的按键映射和渲染配色
     ├── LineEditor.cs              # 输入线程和回放测试共用的按键、预览及补全版本状态机
-    ├── CompletionEngine.cs        # Latest-Wins 单槽覆盖队列 + 宿主线程原生 CompleteInput 执行与退出回收
+    ├── FastCompletion.cs / SpecCompletion.cs  # 输入线程：内存候选、PowerShell AST 中的字面 CLI 参数
+    ├── SpecRegistry.cs / Specs/   # 会话注册表与内置 git、agy JSON 定义
+    ├── CompletionSnapshot.cs      # 逐项替换范围、按实际编辑去重和稳定合并
+    ├── CompletionEngine.cs        # Latest-Wins 队列与宿主线程原生 / 路径补全
     ├── ConsoleInterop.cs          # Win32 ConsoleMode 接管 (含 Ctrl+C / VT 输出) + WaitForMultipleObjects / ReadConsoleInputW
     ├── TerminalRenderer.cs        # Catppuccin Mocha 着色、VT 同步输出绘制、底部滚屏锚点修正、Tooltip 底栏
     ├── MenuState.cs               # 单区切换状态机 (Hidden / CompletionGrid / HistoryList)、网格行列与翻页滚动
@@ -115,6 +118,8 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。非焦点区只展示，空间不足优先保留焦点区。 |
 | MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。ShowHints / ShowTooltips 分别控制提示和详情。 |
 | Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
+| SpecCompletion / HistoryCompletion / NativeCompletion | 三个补全源开关，默认全开。HistoryCompletion 仅控制普通补全网格的历史快候选，不改变 Ctrl+R、↑ 回溯或历史保存。关闭 NativeCompletion 同时关闭宿主路径 / 动态补全。 |
+| BuiltInSpecs | 默认 `@('git','agy')`；可传子集或 `@()`，不影响已注册的自定义 Spec。见第 3.3 节。 |
 | HistoryMode / HistoryPath | `File`（默认）、`MemoryOnly`、`Disabled`。File 使用专用 JSONL；自定义路径必须为绝对 `.jsonl` 路径。模式/路径切换隔离历史，不把内存会话的条目抄回磁盘。 |
 | SkipCommands / MemoryOnlyCommands | 不区分大小写的非回溯正则数组，对完整命令匹配。前者既不记忆也不落盘；后者仅入本会话内存。跳过优先，匹配超时跳过。默认均为空，未内置敏感命令识别。 |
 | MaxHistory / HistoryDuplicates / HistoryMatch | 内存最多 1–100000 条（默认 5000，不截断磁盘文件）。去重 `Consecutive`（默认，合并相邻记录，回溯去重）、`All`（同条目移到最新）、`None`。匹配 `PrefixAndSubstring`（默认）、`Prefix`、`Fuzzy`（前缀优先，再子串、再有序子序列）。 |
@@ -172,13 +177,33 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 
 ### 3.3 补全引擎与扩展机制
 
-- **两阶段刷新（规划，当前 PoC 只有 Native Tier）**：
-  - **Fast Tier**：先提供当前输入对应的可选候选，来源为内存历史、静态 CLI Spec 或轻量缓存。`<2 ms` 是快层计算的待测目标，不是已测得的按键到显示延迟。
-  - **Native Tier**：在宿主线程运行 `CommandCompletion.CompleteInput`，按同一输入版本合并原生与快层结果，过期结果丢弃。
-  - **测量口径**：从同一次编辑起分别记录「首个当前版本候选可见且可选」和「当前版本原生结果到达」的时间，覆盖慢补全器场景。
-- **可扩展命令定义层**：
-  - 提供清晰、文档化的声明式 Spec 格式（如 JSON/YAML，支持子命令树、flags、简短描述、参数值类型如路径/动态提供者），便于用户按需启用内置常用 CLI（如 `git`、`agy`、`docker`、`kubectl` 等）或自定义私有命令补全。
-  - 用户自行注册的 `Register-ArgumentCompleter` 与第三方补全桥（如 `carapace`）列入兼容性验证。
+**同一输入，分两次更新。** 输入批次的最后一次编辑先查静态 Spec，再查本会话内存历史；有结果就能用方向键或 Tab 选择，不等宿主。历史只在行末查找以当前输入开头且更长的命令（忽略大小写），最多扫描最近 512 条、返回 6 条。快层只处理 1–4096 个 UTF-16 码元的非空白输入，不启动 CLI、不枚举磁盘。无快层命中时继续等原生结果。
+
+宿主照常运行 `CommandCompletion.CompleteInput`。只有文本、光标和 revision 全部匹配才合并：保留快层顺序，追加会产生不同**文本或光标**的原生编辑。每项有自己的替换范围；整行历史与词级选项可以共存。原生到达不移动当前选中项，不抢历史焦点，不破坏 Esc 的恢复位置。原生提供者有意附带的尾空格也会保留。
+
+#### 注册与选择 Spec
+
+```powershell
+Get-PSAutocompleteSpec                                  # Name / Source / Enabled
+Set-PSAutocompleteOption @{ BuiltInSpecs = @('git') }    # 只启用 git 内置定义
+Register-PSAutocompleteSpec -Path ./examples/teamctl.json
+# 现在可以输入 teamctl build --profile r，不需要安装示例 CLI
+Unregister-PSAutocompleteSpec teamctl
+Set-PSAutocompleteOption -Reset
+```
+
+内置 [git](src/PSAutocomplete/Specs/git.json)、[agy](src/PSAutocomplete/Specs/agy.json) 是常用命令的精选子集，随 DLL 分发。注册也可用 `-Spec @{version=1; name='mycli'; options=@(@{name='--help'})}` 传入数据。重名默认报错；显式 `-Force` 替换当前会话的定义，注销后恢复原来的内置选择。配置 Reset 不会注销自定义 Spec；模块卸载释放注册表。
+
+**JSON v1 格式**（完整示例见 [teamctl.json](examples/teamctl.json)）：
+
+| 字段 | 契约 |
+| :--- | :--- |
+| `version`、`name`、`description` | 根对象必须有 `"version": 1` 和命令名；描述可选，显示为详情。字段名使用示例中的小驼峰拼写。 |
+| `subcommands`、`options` | 每个命令节点可有子命令数组和本节点的选项数组；子命令递归使用相同节点格式（无 `version`）。选项名区分大小写，例如 Git 的 `-C` 与 `-c`。 |
+| 选项的 `choices` / `value` | 二选一。`choices` 为字符串数组，静态值按 PowerShell 字面量引用。`value` 可为 `text`（消费一个普通参数）、`path`（宿主当前目录/PowerShell provider 的文件名）、`native`（动态值由已有的原生补全器提供）。均省略即开关；名字尾部的 `=` 表示附着值形式，如 `--config=`。 |
+| 节点的 `argument` | 可为 `path` 或 `native`，指定位置参数来源。Spec 按光标所在的字面命令/参数解析；管道、分号、前置命令和行中替换保留其余文本。未知选项、变量表达式、重定向、`--%` 等复杂上下文交给原生引擎。 |
+
+Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Register-ArgumentCompleter -Native` 注册；模块不会接管这份注册表。与 [carapace 的 PowerShell 注册方式](https://carapace-sh.github.io/carapace-bin/setup.html#powershell) 共用时，列表和详情忽略第三方 SGR 配色，使用模块主题，插入文本不裁剪。
 
 ### 3.4 编辑能力与历史管理
 
@@ -193,8 +218,8 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 
 ### 3.5 模块封装与分发
 
-- 当前构建生成标准清单、脚本入口和 C# 引擎 DLL。公开命令为第 2 节的 Enable / Disable / Get / Set；模块导入不会注册或替换 CLI 补全器。
-- 声明式 Spec 注册交给 Phase 3；Gallery / GitHub Releases、安装分发和更广泛的终端矩阵交给 Phase 4。
+- 构建生成标准清单、脚本入口和内嵌 Spec 的引擎 DLL。读行 / 配置命令见第 2 节，会话 Spec 命令见第 3.3 节。
+- Gallery / GitHub Releases、安装分发和更广泛的终端矩阵交给 Phase 4。
 
 ---
 
@@ -216,14 +241,27 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 
 ### 自动验证
 
-在仓库根目录运行。脚本沿用 Phase 1A 的入口，同时运行 [已有回归与历史示例](tests/Phase1A.cs)、[Phase 1B 编辑回放](tests/Phase1B.cs)、[Phase 2 策略回放](tests/Phase2.cs) 和原生补全探针。历史使用临时文件；剪贴板交互用固定文本替身，不读写系统剪贴板。
+在仓库根目录运行。脚本沿用 Phase 1A 的入口，同时运行 [已有回归与历史示例](tests/Phase1A.cs)、[Phase 1B 编辑回放](tests/Phase1B.cs)、[Phase 2 策略回放](tests/Phase2.cs)、[Phase 3 合并 / Spec 回放](tests/Phase3.cs) 和原生补全探针。历史使用临时文件；剪贴板交互用固定文本替身，不读写系统剪贴板。
 
 ```powershell
 .\tests\Test-Phase1A.ps1
 .\tests\Test-Module.ps1    # 独立进程：启停/卸载、会话隔离、配置校验及示例
 # 上一步构建后，在独立 Windows ConPTY 中运行 Win32 和 VT 两种输入路径
 uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
+# 可选：给出可信 carapace.exe 路径，在一次性子会话注册真实 git 桥；测试不会下载/安装
+# uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py --carapace C:\path\to\carapace.exe
 ```
+
+### 两阶段实测（Windows ConPTY）
+
+在上述 PowerShell 7.6.7 / .NET 10.0.13 的 Release 产物上输入 `git sta`。快层同时查内置 Spec 与内存历史，原生端使用会话注册的 git 补全器。丢弃一次预热，每种条件各 5 次，表中为中位数（ms）。
+
+| 原生提供者 | 快层计算 | 本次编辑 → 首个可选网格写入终端 | 同一编辑 → 原生结果到达 |
+| :--- | ---: | ---: | ---: |
+| 普通 | 0.056 | 0.177 | 22.445 |
+| 人为增加 180 ms | 0.062 | 0.180 | 210.787 |
+
+两个延迟以输入线程创建该 revision 为共同起点；首帧只在实际写出该版本的可选候选行后打点，不含键盘传输和终端上屏。快层计算在这个样本中达到 <2 ms 目标。另一个用例让旧原生请求保持运行，仍能在下一个输入版本预览并提交 `git remote get-url`。真实 [carapace 1.8.5](https://github.com/carapace-sh/carapace-bin/releases/tag/v1.8.5) 的 git 桥也验证了静态/原生共存、标签配色和插入文本的尾空格。
 
 ### Phase 1B 人工测试清单（WezTerm）
 
@@ -236,9 +274,14 @@ uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
 1. 在常用 pwsh 中按第 2 节导入模块。提示符应保持原样，默认编辑手感不变；最后用 `Disable-PSAutocomplete` 切回原读行。
 2. 模块启用时加载 `examples/compact.psd1`；执行两条有共同前缀的无害命令，再输入前缀。查看上方历史、下方补全和 TokyoNight 配色；Ctrl+G 进入历史且可选中。用 `Set-PSAutocompleteOption -Reset` 恢复默认。
 
+### Phase 3 人工验收（只看新交互）
+
+1. 在新的 pwsh 导入构建产物，输入 `git sta`，不执行。↓ 可立即预览 `git status`；后续原生候选到达不应跳选，Esc 回到 `git sta`。要观察慢速合并，可在该临时会话先运行以下注册（不放入 profile）：
+   ```powershell
+   Register-ArgumentCompleter -Native -CommandName git -ScriptBlock { param($word); if ($word -eq 'sta') { Start-Sleep -Seconds 1; 'stage-late' } }
+   ```
+2. 按第 3.3 节注册 `examples/teamctl.json`，输入 `teamctl build --profile r`，选择 `release candidate`。Tab 确认后应只填入带引号的参数值，不执行；结束用 Ctrl+C 清行。也可试内置 `agy --effort xh`。
+
 ## 5. 后续开发顺序
 
-窄屏缩放、长行折行、复合字素（如家庭 emoji）的显示列宽，以及带引号路径的补全仍需覆盖。
-
-1. **Phase 3 — 两阶段补全与 CLI Spec**：按第 3.3 节的两种延迟分别验收，再接入 `git`、`agy` 等扩展。
-2. **Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。
+**Phase 4 — 兼容性与发布**：扩展 Windows Terminal / WezTerm / Alacritty 的实测矩阵，完善安装、回退与发布说明。重点包括窄屏缩放、长行折行、复合字素（如家庭 emoji）的显示列宽，以及更多 PowerShell provider / 路径引用组合。

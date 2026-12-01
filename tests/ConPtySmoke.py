@@ -1,7 +1,9 @@
 """After Test-Phase1A.ps1: uv run --no-project --with pywinpty python tests/ConPtySmoke.py"""
+from argparse import ArgumentParser
 from pathlib import Path
 from queue import Empty, Queue
 from shutil import which
+from statistics import median
 from threading import Thread
 from time import monotonic
 
@@ -13,9 +15,13 @@ def main():
     shell = which('pwsh.exe')
     if not shell:
         raise RuntimeError('pwsh.exe is required')
+    parser = ArgumentParser()
+    parser.add_argument('--carapace', type=Path, help='Optional trusted carapace.exe (1.8.5 tested); no install or download')
+    args = parser.parse_args()
+    bridge = ['-CarapacePath', str(args.carapace.resolve(strict=True))] if args.carapace else []
     # Only this child and its throwaway history file receive our fixed input.
     proc = PtyProcess.spawn([shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
-                             str(root / 'tests/Test-Phase1A.ps1'), '-ConsoleChild'],
+                             str(root / 'tests/Test-Phase1A.ps1'), '-ConsoleChild', *bridge],
                             cwd=str(root), backend=Backend.ConPTY, dimensions=(30, 120))
     chunks = Queue()
 
@@ -44,7 +50,8 @@ def main():
             if part is None:
                 raise RuntimeError(f'Console exited before {marker}: {pending[-1200:]!r}')
             pending += part
-        pending = pending.split(marker, 1)[1]
+        before, pending = pending.split(marker, 1)
+        return before
 
     try:
         expect('P1A_FIRST_READY')
@@ -75,12 +82,58 @@ def main():
                 expect('\x1b[?2004h')
             proc.write('module-line\x07tail\r')  # Remapped Ctrl+G submits without eating Console.ReadLine's tail.
             expect('P2_MODULE_DONE_' + mode)
+        for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
+                                   ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
+                                   ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),
+                                   ('DYNAMIC', 'git --repo dyn', 'dynamic-from-session')]:
+            expect(f'P3_{kind}_READY')
+            expect('\x1b[?2004h')
+            proc.write(query)
+            expect(label)
+            if kind == 'DISTINCT':
+                expect('src')  # Same raw text, but only this item adds the directory separator.
+                proc.write('\x1b[B\x1b[C\r\r')
+            else:
+                proc.write('\x1b[B\r\r')
+            expect('\x1b[?2004l')
+        expect('P3_BUSY_READY')
+        expect('\x1b[?2004h')
+        proc.write('git re')
+        expect('P3_BUSY_ENTERED')  # The host is already running the OLD revision's slow provider.
+        proc.write('mote ge')
+        expect('get-url')  # This subcommand belongs only to the NEW revision.
+        proc.write('\x1b[B\r\r')
+        expect('P3_BUSY_PASS')
+        samples = []
+        for i in range(11):  # Discard one warm-up; five trials per provider speed.
+            expect(f'P3_READY_{i}_')
+            proc.write('git sta')
+            expect('status')
+            proc.write('\x1b[B')  # A current fast row is usable without waiting for native.
+            expect('phase3-native')
+            proc.write('\r\r')
+            expect('P3_SAMPLE:')
+            samples.append(tuple(map(float, expect(':P3_END').split(','))))
+        for label, rows in [('ordinary', samples[1:6]), ('slow (+180 ms)', samples[6:])]:
+            compute, visible, native = map(median, zip(*rows))
+            print(f'{label}, n=5 median ms: fast computation={compute:.3f}, first selectable grid write={visible:.3f}, native arrival={native:.3f}')
+            if label.startswith('slow') and any(first >= last for _, first, last in rows):
+                raise RuntimeError('No visible, selectable grid before slow native completion')
+        if args.carapace:
+            expect('P3_BRIDGE_READY')
+            expect('\x1b[?2004h')
+            proc.write('git sta')
+            expect('status')  # Built-in static candidate.
+            expect('stage (')  # Native carapace-only row; label has no embedded SGR markup.
+            proc.write('\x1b[B\x1b[C\x1b[C\r\r')
+            expect('P3_BRIDGE_PASS')
+            print('PASS carapace: static + real native grid, plain label, exact trailing space and preserved exit code')
         expect('P1A_CONSOLE_PASS')
         exit_code = Queue()
         Thread(target=lambda: exit_code.put(proc.wait()), daemon=True).start()
         if exit_code.get(timeout=6) != 0:
             raise RuntimeError('Private pwsh did not exit successfully')
-        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks submit on a remapped key and preserve cooked tail')
+        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks preserve cooked tail; spec path (including quotes), dynamic values and two-tier latency')
     finally:
         proc.close(force=True)
 

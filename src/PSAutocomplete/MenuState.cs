@@ -67,7 +67,7 @@ internal sealed class MenuState
         ScrollTopRow = 0;
     }
 
-    public void UpdateCompletions(CompletionSnapshot snapshot, bool autoSelectFirst = false)
+    public void UpdateCompletions(CompletionSnapshot snapshot, bool autoSelectFirst = false, bool keepSelection = false)
     {
         Completions = snapshot;
         if (Mode == MenuMode.HistoryList)
@@ -82,6 +82,7 @@ internal sealed class MenuState
         }
 
         Mode = MenuMode.CompletionGrid;
+        if (keepSelection && !autoSelectFirst) return; // The old entries are an unchanged prefix.
         SelectedIndex = autoSelectFirst ? 0 : -1;
         ScrollTopRow = 0;
     }

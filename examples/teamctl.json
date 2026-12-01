@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "teamctl",
+  "description": "Example of a private CLI (no executable needed for static completion)",
+  "subcommands": [
+    {
+      "name": "build",
+      "description": "Build a target",
+      "options": [
+        { "name": "--profile", "choices": ["debug","release","release candidate"] },
+        { "name": "--config=", "value": "path", "description": "Configuration file" },
+        { "name": "--target", "value": "native", "description": "Use a session-registered argument completer" }
+      ]
+    }
+  ]
+}

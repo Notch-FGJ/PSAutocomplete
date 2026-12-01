@@ -17,7 +17,9 @@ if (-not $needsBuild -and -not $NoBuild) {
     $dllTime = (Get-Item -LiteralPath $dllPath).LastWriteTimeUtc
     $newer = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src/PSAutocomplete') -File |
         Where-Object { $_.Extension -in '.cs','.csproj' -and $_.LastWriteTimeUtc -gt $dllTime }
-    $needsBuild = [bool]$newer
+    $newSpecs = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src/PSAutocomplete/Specs') -File -Filter '*.json' |
+        Where-Object { $_.LastWriteTimeUtc -gt $dllTime }
+    $needsBuild = [bool]($newer -or $newSpecs)
     foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'module') -File)) {
         $copy = Get-Item -LiteralPath (Join-Path $moduleDir $file.Name) -ErrorAction Ignore
         if (-not $copy -or $file.LastWriteTimeUtc -gt $copy.LastWriteTimeUtc) { $needsBuild = $true }

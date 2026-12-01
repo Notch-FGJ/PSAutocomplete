@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "name": "git",
+  "description": "Distributed version control",
+  "options": [
+    { "name": "--version", "description": "Print the Git version" },
+    { "name": "--help", "description": "Show help" },
+    { "name": "--no-pager", "description": "Do not page output" },
+    { "name": "-C", "value": "path", "description": "Run as if started in this directory" },
+    { "name": "-c", "value": "text", "description": "Set a configuration variable" },
+    { "name": "--git-dir=", "value": "path", "description": "Repository directory" },
+    { "name": "--work-tree=", "value": "path", "description": "Working tree" }
+  ],
+  "subcommands": [
+    {
+      "name": "status",
+      "description": "Show working tree status",
+      "argument": "path",
+      "options": [
+        { "name": "--short", "description": "Concise output" },
+        { "name": "--branch", "description": "Show branch information" },
+        { "name": "--porcelain=", "choices": ["v1","v2"], "description": "Machine-readable format" },
+        { "name": "--untracked-files=", "choices": ["no","normal","all"], "description": "Untracked file reporting" }
+      ]
+    },
+    {
+      "name": "stash",
+      "description": "Stash working tree changes",
+      "subcommands": [
+        { "name": "list" },
+        { "name": "show" },
+        { "name": "push" },
+        { "name": "pop" },
+        { "name": "apply" }
+      ]
+    },
+    {
+      "name": "remote",
+      "description": "Manage remotes",
+      "subcommands": [
+        { "name": "add", "argument": "native" },
+        { "name": "remove", "argument": "native" },
+        { "name": "rename", "argument": "native" },
+        { "name": "show", "argument": "native" },
+        { "name": "get-url", "argument": "native" },
+        { "name": "set-url", "argument": "native" }
+      ]
+    },
+    {
+      "name": "log",
+      "description": "Show commit history",
+      "options": [
+        { "name": "--oneline" },
+        { "name": "--graph" },
+        { "name": "--stat" },
+        { "name": "--decorate" }
+      ]
+    },
+    {
+      "name": "diff",
+      "description": "Show changes",
+      "options": [
+        { "name": "--stat" },
+        { "name": "--cached" },
+        { "name": "--name-only" }
+      ]
+    },
+    {
+      "name": "add",
+      "description": "Add paths to the index",
+      "argument": "path",
+      "options": [
+        { "name": "--patch" },
+        { "name": "--all" }
+      ]
+    },
+    { "name": "branch", "argument": "native" },
+    { "name": "switch", "argument": "native" },
+    { "name": "commit", "argument": "native" },
+    { "name": "fetch", "argument": "native" },
+    { "name": "pull", "argument": "native" },
+    { "name": "push", "argument": "native" },
+    { "name": "show", "argument": "native" },
+    { "name": "tag", "argument": "native" },
+    { "name": "clone", "argument": "native" },
+    { "name": "init", "argument": "native" }
+  ]
+}

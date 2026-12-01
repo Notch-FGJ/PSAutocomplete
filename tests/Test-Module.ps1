@@ -60,6 +60,31 @@ try {
     $example = Get-PSAutocompleteOption
     Check ($example.LayoutMode -eq 'StackedSections' -and $example.KeyMap['Ctrl+G'] -eq 'History') 'Documented example did not apply'
     'PASS PSD1/JSON options, atomic failures, snapshots, reset, isolated runspaces'
+
+    $specFile = Join-Path $root 'examples/teamctl.json'
+    Register-PSAutocompleteSpec -Path $specFile
+    $names=@(Get-PSAutocompleteSpec | Where-Object Enabled | ForEach-Object Name)
+    Check (($names -join ',') -eq 'agy,git,teamctl') 'Active spec list'
+    $custom=@{version=1;name='git';subcommands=@(@{name='company'})}
+    $rejected=$false; try { Register-PSAutocompleteSpec -Spec $custom } catch { $rejected=$true }; Check $rejected 'Unforced built-in override'
+    Register-PSAutocompleteSpec -Spec $custom -Force
+    Check ((Get-PSAutocompleteSpec | Where-Object Name -eq git).Source -eq 'Session') 'Session override missing'
+    foreach($bad in @(@{version=1;name='git';script='no'},@{version=2;name='git'},@{version=1;name='git';options=@(@{name='--x';value='script'})})) {
+        $rejected=$false; try { Register-PSAutocompleteSpec -Spec $bad -Force } catch { $rejected=$true }; Check $rejected 'Invalid replacement accepted'
+    }
+    $ps=[powershell]::Create(); try {
+        $names=$ps.AddScript('param($p) Import-Module $p; Get-PSAutocompleteSpec | ForEach-Object Source').AddArgument($manifest).Invoke()
+        Check (-not $ps.HadErrors -and ($names -join ',') -eq 'BuiltIn,BuiltIn') 'Spec registry leaked to another runspace'
+    } finally { $ps.Dispose() }
+    Set-PSAutocompleteOption @{BuiltInSpecs=@('agy')}; Unregister-PSAutocompleteSpec git
+    Check (-not (Get-PSAutocompleteSpec | Where-Object Name -eq git).Enabled) 'Removal did not restore configured built-in policy'
+    $rejected=$false; try { Set-PSAutocompleteOption @{BuiltInSpecs=@('unknown'); NativeCompletion=$false} } catch { $rejected=$true }
+    Check ($rejected -and (Get-PSAutocompleteOption).NativeCompletion) 'Invalid source config was not atomic'
+    Set-PSAutocompleteOption @{SpecCompletion=$false}; Check (@(Get-PSAutocompleteSpec | Where-Object Enabled).Count -eq 0) 'Spec master switch ignored'
+    Set-PSAutocompleteOption -Reset; Check ((Get-PSAutocompleteSpec | Where-Object Name -eq teamctl).Enabled) 'Option reset lost user spec'
+    Unregister-PSAutocompleteSpec teamctl
+    Check ((Get-PSAutocompleteSpec | Where-Object Name -eq git).Source -eq 'BuiltIn') 'Removed override did not uncover built-in'
+    'PASS session JSON/hashtable registration, shadow/remove, atomic validation, source flags and isolated catalogs'
 } finally {
     if (Get-Module PSAutocomplete) { Remove-Module PSAutocomplete }
     foreach ($path in $json,$data,$jsonFile,$dataFile) { [IO.File]::Delete($path) }

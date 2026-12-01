@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace PSAutocomplete;
 
-internal static class TextWidth
+internal static partial class TextWidth
 {
     public static int GetRuneWidth(Rune rune)
     {
@@ -31,6 +32,12 @@ internal static class TextWidth
         foreach (Rune rune in text.EnumerateRunes()) column += CellWidth(rune, column);
         return column;
     }
+
+    // Providers such as carapace color display fields for PSReadLine. The grid owns its
+    // palette and measures plain cells. Never strip a provider's literal insertion text.
+    [GeneratedRegex(@"(?:\x1b\[|\x9b)[0-9;:]*m", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex Sgr();
+    internal static string WithoutSgr(string text) => text.AsSpan().ContainsAny('\x1b','\x9b') ? Sgr().Replace(text, "") : text;
 
     public static string SingleLine(string text)
     {
