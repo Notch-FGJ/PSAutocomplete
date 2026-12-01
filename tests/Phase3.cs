@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Management.Automation;
+using System.Management.Automation.Language;
 using static PSAutocomplete.Tests.Phase1A;
 
 namespace PSAutocomplete.Tests;
@@ -109,6 +110,21 @@ public static class Phase3
                 Check(Predict("agy --effort xh").Items.Single().CompletionText=="xhigh", "option argument scope");
                 foreach (string x in new[]{"git st # note","git --% st","git --unknown st","git -- st","git st; ","git st > file", "Write-Output 'git st'", "git $unknown st"})
                     Check(Predict(x).Items.Count==0,"claimed dynamic or unrelated context: "+x);
+            });
+            Run("Native adapter argv preserves literal data and the partial word without evaluating syntax", () =>
+            {
+                static CommandAst Command(string text) => (CommandAst)Parser.ParseInput(text,out _,out _).FindAll(a=>a is CommandAst,true).Last();
+                const string text="'before'; docker ps --format '{{.Names}}' --key='two words' after";
+                int caret=text.IndexOf("words",StringComparison.Ordinal)+2;
+                Check(NativeAdapterSession.TryLiteralInput(Command(text),caret,out var line,out var pos,out var argv) &&
+                    line==text[10..] && pos==caret-10 && argv.SequenceEqual(new[]{"ps","--format","{{.Names}}","--key=two wo"}),"lost composite cursor/attached quoted prefix");
+                const string args="tool 'team''s (a|b)' pkg@1.0 jsonpath='{.items}' '#123'  ";
+                Check(NativeAdapterSession.TryLiteralInput(Command(args),args.Length,out line,out pos,out argv) && line==args &&
+                    argv.SequenceEqual(new[]{"team's (a|b)","pkg@1.0","jsonpath={.items}","#123",""}),"changed literal words or trailing empty argument");
+                const string later="rg --co $variable";
+                Check(!NativeAdapterSession.TryLiteralInput(Command(later),7,out _,out _,out _),"ignored expression after caret");
+                foreach(string invalid in new[]{"rg $variable --co","rg @words --co","rg \"a`t\" --co","rg --% --co","rg <# note #> --co","rg #123 --co","rg --co > output"})
+                    Check(!NativeAdapterSession.TryLiteralInput(Command(invalid),invalid.Length,out _,out _,out _),"claimed non-literal command: "+invalid);
             });
             Run("Spec path policy follows the literal slot, including no-match enums and explicit paths", () =>
             {

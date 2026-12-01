@@ -24,7 +24,7 @@ try {
     Check ($rejected -and (Get-PSAutocompleteOption).Theme -eq 'CatppuccinMocha' -and 'foreign-fallback' -in (Values 'dotnet zzz')) 'Existing fallback was changed or option patch was not atomic'
     Register-ArgumentCompleter -NativeFallback -ScriptBlock $null
     Set-PSAutocompleteOption @{AutoLoadNativeCompleters=$true}
-    $null=Values ".\rg.exe --co"; $null=Values "rg 'a;b' --co"; $null=Values 'psac-not-in-catalog zzz'
+    $null=Values '.\rg.exe --co'; $null=Values 'rg $psacDraft --co'; $null=Values 'rg @psacDraft --co'; $null=Values 'psac-not-in-catalog zzz'
     Set-Alias -Name fd -Value Write-Output
     try { $null=Values 'fd --ex' } finally { Remove-Item Alias:fd }
     Check (!@(Get-PSAutocompleteNativeAdapter | Where-Object State -ne NotLoaded).Count) 'Alias, non-bare, shell syntax or unknown command started a provider'
@@ -38,10 +38,35 @@ try {
         Check ((Get-PSAutocompleteNativeAdapter | Where-Object Name -eq $name).State -eq 'Loaded') "No cache for $name"
         $name
     })
+    # Identical flags with ordinary versus punctuation-bearing literal data. The generated
+    # table path preserves labels/types/tooltips, not just matching insertion strings.
+    foreach($row in @(@('rg',"rg 'plain' --co","rg '(foo|bar)' --co",'--color'),
+                       @('fd',"fd 'plain' --ex","fd '(a|b)' --ex",'--extension'),
+                       @('uv','uv run --with pkgtools --all','uv run --with pkg@1.0 --all','--all-groups'),
+                       @('docker','docker ps --format plain --fil',"docker ps --format '{{.Names}}' --fil",'--filter'))){
+        if ($row[0] -notin $tested) { continue }
+        $actual=@(foreach ($line in $row[1..2]) {
+            $matchesFound=[Management.Automation.CommandCompletion]::CompleteInput($line,$line.Length,$null).CompletionMatches
+            $hit=@($matchesFound | Where-Object CompletionText -ceq $row[3]); Check ($hit.Count -eq 1) "Missing $($row[3]) for [$line]"
+            $hit[0] | Select-Object CompletionText,ListItemText,ResultType,ToolTip | ConvertTo-Json -Compress
+        })
+        Check ($actual[0] -ceq $actual[1]) "Lost native candidate metadata for $($row[0])"
+    }
     $peer=[powershell]::Create()
     try {
         $v=$peer.AddScript({ [Management.Automation.CommandCompletion]::CompleteInput('dotnet bu',9,$null).CompletionMatches | ForEach-Object CompletionText }.ToString()).Invoke()
         Check (!$peer.HadErrors -and 'build' -notin $v) 'Native fallback leaked into a peer runspace'
+        if ('rg' -in $tested) {
+            # Compare the complete ordered set for the actual regex against the installed official provider.
+            $query="rg '(foo|bar)' --co"; $exe=(Get-Command rg.exe -CommandType Application | Select-Object -First 1).Path
+            $peer.Commands.Clear()
+            $official=$peer.AddScript({ param($exe,$query)
+                . ([scriptblock]::Create((& $exe --generate complete-powershell | Out-String)))
+                [Management.Automation.CommandCompletion]::CompleteInput($query,$query.Length,$null).CompletionMatches | ForEach-Object CompletionText
+            }.ToString()).AddArgument($exe).AddArgument($query).Invoke()
+            Check (!$peer.HadErrors -and '--color' -in $official -and ($official -join ',' ) -ceq ((Values $query) -join ',')) 'Regex adapter rows differ from official rg'
+            "PASS rg regex: all $($official.Count) official candidates in order"
+        }
     } finally { $peer.Dispose() }
     $q="'prefix'; dotnet bu --help"; Check ('build' -in (Values $q ($q.IndexOf('bu')+2))) 'Adapter did not use command-local cursor'
     Set-PSAutocompleteOption @{NativeCompletion=$false}
@@ -107,6 +132,7 @@ Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock {
     $null=Values 'psac-missing-test-cli arg'; Check ((FixtureState 'psac-missing-test-cli') -eq 'Missing') 'Missing executable not cached'
     foreach($q in 'dotnet abc','dotnet def') { Check ('from-private-helper' -in (Values $q)) 'Cached module helper lost its scope' }
     Check ([IO.File]::ReadAllLines($countFile).Length -eq 1 -and !$env:PSAC_ADAPTER_FIXTURE -and !(Get-Command Get-PSACFixtureValue -ErrorAction Ignore)) 'Generator re-ran or leaked worker state'
+    Check ('from-private-helper' -notin (Values "dotnet 'team@host' abc") -and (FixtureState) -eq 'Loaded') 'Passed protected input to an opaque script provider'
     $null=Values 'dotnet fail'; Check ((FixtureState) -eq 'QueryFailed' -and 'from-private-helper' -in (Values 'dotnet recovered')) 'Transient query failure poisoned provider'
     Push-Location -LiteralPath $dir
     try { Check ($dir -in (Values 'dotnet cwd') -and [IO.File]::ReadAllLines($countFile).Length -eq 1) 'Worker location stale or caused regeneration' }

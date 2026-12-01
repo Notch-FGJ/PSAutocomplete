@@ -87,7 +87,7 @@ public sealed class NativeAdapterSession : IDisposable
     {
         if (ast?.GetCommandName() is not { } token || token.Length == 0 || token.IndexOfAny(['/', '\\', ':']) >= 0) return [];
         var name = token.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? token[..^4] : token;
-        if (!_entries.Value.TryGetValue(name, out var entry) || ast.Redirections.Count != 0 || host.SessionState.LanguageMode != PSLanguageMode.FullLanguage) return [];
+        if (!_entries.Value.TryGetValue(name, out var entry) || host.SessionState.LanguageMode != PSLanguageMode.FullLanguage) return [];
         if (!TryLiteralInput(ast, cursor, out var line, out var position, out var words)) return [];
         var cwd = host.SessionState.Path.CurrentLocation;
         if (cwd.Provider.Name != "FileSystem") return [];
@@ -142,33 +142,58 @@ public sealed class NativeAdapterSession : IDisposable
         _environment = digest;
     }
 
-    private static bool TryLiteralInput(CommandAst ast, int cursor, out string line, out int pos, out string[] words)
+    internal static bool TryLiteralInput(CommandAst ast, int cursor, out string line, out int pos, out string[] words)
     {
         line = ""; pos = 0; words = [];
         int start = ast.Extent.StartOffset;
-        if (ast.InvocationOperator != TokenKind.Unknown || cursor <= ast.CommandElements[0].Extent.EndOffset || cursor < start || cursor - start > 4096) return false;
+        if (ast.Redirections.Count != 0 || ast.InvocationOperator != TokenKind.Unknown ||
+            cursor <= ast.CommandElements[0].Extent.EndOffset || cursor < start || cursor - start > 4096) return false;
         var input = ast.Extent.Text;
         pos = cursor - start;
         if (input.Length > 4096 || input.IndexOfAny(['\r','\n']) >= 0) return false;
+        if (pos > input.Length)
+        {
+            var source = ast.Extent.EndScriptPosition.GetFullScript();
+            int end = ast.Extent.EndOffset;
+            if (source == null || cursor > source.Length || source.AsSpan(end, cursor - end).ContainsAnyExcept(' ', '\t')) return false;
+            input += source[end..cursor];
+        }
         var values = new List<string>(); bool atEnd = false;
+        int previousEnd = 0;
         foreach (var elem in ast.CommandElements)
         {
             string text = elem.Extent.Text;
-            // Generated providers may reparse their arguments. Never forward live shell syntax,
-            // interpolation, splats, stop-parsing, or even quoted shell metacharacters to them.
-            if (elem is not (ConstantExpressionAst or CommandParameterAst { Argument: null }) ||
-                text == "--%" || text.Any(c => char.IsControl(c) || "$`;|&<>(){}@#".Contains(c))) return false;
+            // Validate the entire command, including tokens after the caret. PowerShell's AST
+            // distinguishes literal punctuation from expressions; gaps may contain block comments.
+            if (elem is not (ConstantExpressionAst or CommandParameterAst { Argument: null }) || text == "--%" || text.Any(char.IsControl) ||
+                elem is StringConstantExpressionAst s && s.Value.Any(char.IsControl) ||
+                input.AsSpan(previousEnd, elem.Extent.StartOffset - start - previousEnd).ContainsAnyExcept(' ', '\t')) return false;
+            previousEnd = elem.Extent.EndOffset - start;
             if (atEnd || elem == ast.CommandElements[0] || elem.Extent.StartOffset > cursor) continue;
-            if (cursor <= elem.Extent.EndOffset) { text = text[..(cursor-elem.Extent.StartOffset)]; atEnd = true; }
-            if (elem is StringConstantExpressionAst literal && cursor >= elem.Extent.EndOffset) text = literal.Value;
-            else if (text.Length > 0 && text[0] is '\'' or '"') {
-                char quote = text[0]; text = text[1..]; if (text.EndsWith(quote)) text = text[..^1];
-                if (quote == '\'') text = text.Replace("''", "'");
+            atEnd = cursor <= elem.Extent.EndOffset;
+            if (cursor < elem.Extent.EndOffset)
+            {
+                text = text[..(cursor - elem.Extent.StartOffset)];
+                if (!TryLiteralPrefix(text, out text)) return false;
             }
+            else if (elem is StringConstantExpressionAst literal) text = literal.Value;
             values.Add(text);
         }
         if (!atEnd) values.Add("");
-        words = values.ToArray(); line = input.PadRight(pos); return true;
+        words = values.ToArray(); line = input; return true;
+    }
+
+    private static bool TryLiteralPrefix(string raw, out string value)
+    {
+        value = raw;
+        if (raw.IndexOfAny(['\'', '"', '`']) < 0) return true;
+        // Argument-mode parsing also handles doubled quotes and mixed --key='partial value'.
+        // An open quote at the caret is normal. Never expand/evaluate the prefix.
+        var tree = Parser.ParseInput("x " + raw, out _, out _);
+        if (tree.EndBlock.Statements is not [PipelineAst { PipelineElements: [CommandAst { CommandElements: [_, StringConstantExpressionAst literal] }] }] ||
+            literal.Extent.Text != raw) return false;
+        value = literal.Value;
+        return true;
     }
 
     private PSObject? Invoke(Entry entry, string exe, string cwd, string line, int pos, string word, string[] words)

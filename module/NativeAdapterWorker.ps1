@@ -1,5 +1,8 @@
-# Dot-sourced ONLY in the lazy, profile-free pwsh worker. No registration in the user's runspace.
+using namespace System.Management.Automation.Language
+
+# Loaded ONLY in the lazy, profile-free pwsh worker. No registration in the user's runspace.
 $script:adapterProviders = @{}
+$script:literalTables = @{}
 $script:adapterInit = { param($Source, $Target, $Executable)
     $script:targetName = $Target
     # Dynamic scripts that call their own CLI by name must use the executable resolved by the host.
@@ -46,6 +49,53 @@ function ConvertTo-AdapterLiteral([string]$Value) {
     "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Value) + "'"
 }
 
+# For input with literal shell punctuation, never hand the command line to a generated
+# script block: some versions re-evaluate it. clap-style generators embed ordinary data
+# rows in a switch. Read just those rows from the installed script's AST, without invoking
+# the provider or evaluating any expression. Unrecognized branches offer no candidates.
+function Get-AdapterTableMatches($Key, [scriptblock]$Provider, [string]$Name, [CommandAst]$Command, [int]$Cursor, [string]$Prefix) {
+    if (!$script:literalTables.ContainsKey($Key)) {
+        $cases = @{}
+        $table = $Provider.Ast.Find({ param($n) $n -is [SwitchStatementAst] -and
+            $n.Flags -eq 'None' -and $n.Condition.Extent.Text -eq '$command' }, $false)
+        if ($table) {
+            foreach ($arm in $table.Clauses) {
+                if ($arm.Item1 -is [StringConstantExpressionAst]) { $cases[$arm.Item1.Value] = $arm.Item2 }
+            }
+        }
+        $script:literalTables[$Key] = $cases
+    }
+    $cases = $script:literalTables[$Key]; $scope = $Name
+    # clap selects a case from leading bare subcommand words, stopping at quoted values
+    # and flags. Do not guess a parent scope when that exact case doesn't exist.
+    for ($i=1; $i -lt $Command.CommandElements.Count; $i++) {
+        $e = $Command.CommandElements[$i]
+        if ($e.Extent.EndOffset -ge $Cursor -or $e -isnot [StringConstantExpressionAst] -or $e.StringConstantType -ne 'BareWord' -or $e.Value.StartsWith('-')) { break }
+        if ($e.Value.Contains(';')) { return }
+        $scope += ';' + $e.Value
+    }
+    if (!$cases.ContainsKey($scope)) { return }
+    $body = $cases[$scope]
+    if ($body -is [StatementBlockAst]) {
+        $cases[$scope] = @() # Publish rows atomically, and don't repeatedly inspect unsupported shapes.
+        $rows = [Collections.Generic.List[Management.Automation.CompletionResult]]::new()
+        foreach ($stmt in $body.Statements) {
+            if ($stmt -is [BreakStatementAst]) { break }
+            if ($stmt -isnot [PipelineAst] -or $stmt.PipelineElements.Count -ne 1) { return }
+            $e = $stmt.PipelineElements[0].Expression
+            if ($e -isnot [InvokeMemberExpressionAst] -or !$e.Static -or $e.Expression.TypeName.FullName -ne 'CompletionResult' -or
+                $e.Member.Value -ne 'new' -or $e.Arguments.Count -ne 4) { return }
+            $insert,$label,$type,$tip = $e.Arguments
+            if ($insert -isnot [StringConstantExpressionAst] -or $label -isnot [StringConstantExpressionAst] -or $tip -isnot [StringConstantExpressionAst] -or
+                $type -isnot [MemberExpressionAst] -or !$type.Static -or $type.Expression.TypeName.FullName -ne 'CompletionResultType' -or
+                $type.Member -isnot [StringConstantExpressionAst]) { return }
+            $rows.Add([Management.Automation.CompletionResult]::new($insert.Value,$label.Value,$type.Member.Value,$tip.Value))
+        }
+        $cases[$scope] = $rows
+    }
+    $cases[$scope] | Where-Object { $_.CompletionText.StartsWith($Prefix,[StringComparison]::OrdinalIgnoreCase) } | Sort-Object ListItemText
+}
+
 function Invoke-AdapterWorker {
     param([string]$Name, [string]$Exe, [string]$Kind, [string[]]$Generator, [string]$Directory,
           [string]$Line, [int]$Cursor, [string]$Word, [string[]]$Words)
@@ -80,11 +130,18 @@ function Invoke-AdapterWorker {
         $items = [Collections.Generic.List[object]]::new()
         $noFiles = $false
         if ($provider -is [scriptblock]) {
+            # Dispatch on the actual provider, not the catalog hint: Cobra/Just can also
+            # produce script blocks. Only fixed argv protocols below receive the original literals.
             $tokens = $errors = $null
-            $ast = [Management.Automation.Language.Parser]::ParseInput($Line, [ref]$tokens, [ref]$errors)
-            $command = $ast.Find({param($a) $a -is [Management.Automation.Language.CommandAst]}, $true)
+            $ast = [Parser]::ParseInput($Line, [ref]$tokens, [ref]$errors)
+            $command = $ast.Find({param($a) $a -is [CommandAst]}, $true)
             if (!$command) { throw 'No command at cursor.' }
-            foreach ($match in @(& $provider $Word $command $Cursor)) {
+            if (($Line + $Word).IndexOfAny([char[]]'$`;|&<>(){}@#') -ge 0) {
+                $matchesToEmit = @(Get-AdapterTableMatches $key $provider $Name $command $Cursor $Words[-1])
+            } else {
+                $matchesToEmit = @(& $provider $Word $command $Cursor)
+            }
+            foreach ($match in $matchesToEmit) {
                 if ($null -eq $match -or $items.Count -ge 512) { break }
                 if ($match -is [Management.Automation.CompletionResult]) {
                     if ($match.CompletionText) { $items.Add(@($match.CompletionText,$match.ListItemText,$match.ResultType.ToString(),$match.ToolTip)) }
@@ -116,8 +173,8 @@ function Invoke-AdapterWorker {
                 $count = 0; $noFiles = $false
             }
             $prefix = [string]$Words[-1]; $flag = ''
-            if ($provider -eq 'Cobra' -and $prefix.StartsWith('--') -and $prefix.Contains('=')) {
-                $split = $prefix.IndexOf('=')+1; $flag = $prefix.Substring(0,$split); $prefix = $prefix.Substring($split)
+            if ($provider -eq 'Cobra' -and $prefix -cmatch '\A(--[a-zA-Z0-9][a-zA-Z0-9_.-]*=)') {
+                $flag = $Matches[1]; $prefix = $prefix.Substring($flag.Length)
             }
             for ($i=0; $i -lt $count -and $items.Count -lt 512; $i++) {
                 $row = [string]$output[$i]
