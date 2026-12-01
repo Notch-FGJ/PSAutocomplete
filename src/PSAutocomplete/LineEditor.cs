@@ -259,6 +259,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (_journal.Restore(Buffer, redo)) TextEdited();
     }
 
+    internal bool VtEscapeMayEndLine => _options.Bindings.Resolve(new KeyEventRecord { bKeyDown=1, wVirtualKeyCode=27, UnicodeChar='\x1b' }).MayEndLine;
     internal bool TryVtAltBinding(char ch, out KeyEventRecord key) => _options.Bindings.TryVtAlt(ch, out key);
 
     // Return unconsumed repeats only when the key ended this prompt.

@@ -88,6 +88,9 @@ def main():
         expect('NoEnumerate')  # Native alias parameter, not a candidate from fd.exe.
         proc.write('\t\r')
         expect('P4_ALIAS_DONE')
+        expect('P4_VT_TEXT_READY')
+        expect('\x1b[?2004h')
+        proc.write('\x1b[int]$x\rbracket-tail\r')
         for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
                                    ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
                                    ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),

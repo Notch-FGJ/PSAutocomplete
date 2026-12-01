@@ -71,6 +71,9 @@ if ($ConsoleChild) {
             }
             [Console]::WriteLine('P4_ALIAS_DONE')
         }
+        [Console]::WriteLine('P4_VT_TEXT_READY')
+        $line=PSConsoleHostReadLine
+        if ($line -cne '[int]$x' -or [Console]::ReadLine() -cne 'bracket-tail') { throw "VT bracketed text or cooked tail changed: [$line]" }
         Set-PSAutocompleteOption @{SpecCompletion=$true; HistoryCompletion=$true}
         Register-PSAutocompleteSpec -Spec @{version=1;name='git';options=@(@{name='--cfg=';value='path'},@{name='--dir';value='path'},@{name='--repo';value='native'})} -Force
         Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {

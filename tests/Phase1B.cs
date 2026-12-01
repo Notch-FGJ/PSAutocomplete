@@ -146,6 +146,28 @@ public static class Phase1B
                 var batch = "ab\rnext".Select(c => new InputRecord { EventType = 1, KeyEvent = Key(0,c) }).ToArray();
                 Check(ConsoleModeScope.ReadablePrefix(batch, true) == 3, "prefetched beyond VT Enter");
             });
+            Run("VT Esc + bracketed text vs control reports and delayed paste", () =>
+            {
+                var e = Editor(h,"d"); var vt = new VtInputDecoder(e);
+                void Feed(string s) { foreach(char c in s) vt.Feed(Key(0,c), out _); }
+                e.Apply(Pending(e,"draft")); Press(e,Down); State(e,"draft",true);
+                Feed("\x1b[i"); Feed("nt]$x"); State(e,"d[int]$x"); // Escape restores the draft BEFORE typing.
+                foreach(string token in new[]{"[int]","[string]","[uint]","[200]","[]","[bool[]]"})
+                {
+                    e=Editor(h,""); vt=new(e); Feed("\x1b"+token); State(e,token);
+                    e=Editor(h,""); vt=new(e); Feed("\x1b"); vt.FinishLoneEscape(Environment.TickCount64+80); Feed(token); State(e,token);
+                }
+                e=Editor(h,""); vt=new(e); Feed("\x1b[?777h\x1b[13;2:3u\x1b[15~\x1b[I\x1b[O"); State(e,"");
+                Feed("\x1b[ifoo "); State(e,"foo "); Feed("\x1b[ax\r"); Check(e.SubmittedLine=="foo x", "lost printable suffix or submitted extra report bytes");
+                e=Editor(h,""); vt=new(e); Feed("\x1b[2\x7f"); State(e,"["); Feed("\x1b[\r"); Check(e.SubmittedLine=="[[","dangling [ swallowed the real Enter");
+                foreach(int split in Enumerable.Range(1,5))
+                {
+                    e=Editor(h,"draft"); vt=new(e); const string frame="\x1b[200~one\r\ntwo\x1b[201~";
+                    Feed(frame[..split]); vt.FinishLoneEscape(Environment.TickCount64+80); Feed(frame[split..]); State(e,"draftone\ntwo");
+                }
+                var opts=new EditorOptions { KeyMap=new(){["Escape"]="AcceptLine"} }; opts.Validate();
+                e=new(h,options:opts); vt=new(e); Feed("q\x1b[int]"); State(e,"q[int]");
+            });
             return passed.ToArray();
         }
         finally { File.Delete(path); }

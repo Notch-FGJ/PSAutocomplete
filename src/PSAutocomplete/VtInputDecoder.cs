@@ -9,6 +9,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
     private const string PasteEnd = "\x1b[201~";
     private readonly StringBuilder _sequence = new();
     private StringBuilder? _paste;
+    private StringBuilder? _possibleName; // An unsupported bare CSI letter, or Esc followed by [name].
     private int _endMatched;
     private bool _oversize, _discardSequence;
     private long _escapeAt;
@@ -30,7 +31,10 @@ internal sealed class VtInputDecoder(LineEditor editor)
         remaining = 0;
         if (key.bKeyDown == 0) return false;
         if (key.wVirtualKeyCode != 0 && _paste is null && _sequence.Length == 0 && _latePrefix < 0)
-            return editor.HandleKey(key, out remaining);
+        {
+            bool flushed = FlushName(false);
+            return editor.HandleKey(key, out remaining) || flushed;
+        }
         if (key.UnicodeChar == '\0') return false;
         bool dirty = false;
         int repeat = Math.Max(1, (int)key.wRepeatCount);
@@ -72,6 +76,15 @@ internal sealed class VtInputDecoder(LineEditor editor)
             if (!_oversize && _paste.Length > 4 * 1024 * 1024) { _oversize = true; _paste.Clear(); }
             return false;
         }
+        if (_possibleName is { } name)
+        {
+            if (ch == ']') return FlushName(true);
+            if (name.Length < 128 && (char.IsLetterOrDigit(ch) || ch is '_' or '.' or '+' or '['))
+            { name.Append(ch); return false; }
+            // No closing bracket: the initial byte was a report; don't lose subsequent text.
+            bool dirty = FlushName(false);
+            return Consume(ch) || dirty;
+        }
         if (_sequence.Length == 0)
         {
             if (ch == '\x1b') { _sequence.Append(ch); _escapeAt = Environment.TickCount64; return false; }
@@ -87,17 +100,56 @@ internal sealed class VtInputDecoder(LineEditor editor)
             bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
         }
         if (_sequence.Length == 1) { _sequence.Append(ch); return false; }
+        if (char.IsControl(ch) && _sequence[1] == '[' && !_discardSequence)
+        {
+            // A physical editing control can't continue a [digits] token or [200~.
+            // Don't swallow Enter/Backspace waiting for a final byte that won't come.
+            string digits = _sequence.ToString(2, _sequence.Length-2);
+            if (digits.All(char.IsAsciiDigit))
+            {
+                _sequence.Clear(); bool dirty = ReplayBracket(digits, closed:false);
+                return Consume(ch) || dirty;
+            }
+        }
         if (ch is >= '@' and <= '~')
         {
             string args = _sequence.ToString(2, _sequence.Length - 2);
+            bool csi = _sequence[1] == '[';
             bool skip = _discardSequence;
             _sequence.Clear(); _discardSequence = false;
-            if (!skip && ch == '~' && args == "200") { _paste = new(); return false; }
-            return !skip && DecodeKey(args, ch);
+            if (skip) return false;
+            if (csi && ch == '~' && args == "200") { _paste = new(); return false; }
+            if (DecodeKey(args, ch)) return true;
+            // Only recover printable bracketed text, never feed unknown private/numeric
+            // keyboard reports back as keystrokes. Known keys and focus reports take priority.
+            if (csi && ch == ']' && args.All(char.IsAsciiDigit)) return ReplayBracket(args);
+            if (csi && args.Length == 0 && char.IsAsciiLetter(ch) && ch is not ('I' or 'O' or 'P' or 'Q' or 'R' or 'S'))
+                _possibleName = new StringBuilder().Append(ch);
+            return false;
         }
         if (_sequence.Length < 48 && !_discardSequence) _sequence.Append(ch); else _discardSequence = true;
         return false;
     }
+    private bool FlushName(bool bracket)
+    {
+        if (_possibleName is not { } name) return false;
+        _possibleName = null;
+        if (bracket) return ReplayBracket(name.ToString());
+        bool dirty = false;
+        for (int i=1; i<name.Length; i++) dirty |= Character(name[i]); // Not the report final itself.
+        return dirty;
+    }
+
+    private bool ReplayBracket(string body, bool closed = true)
+    {
+        // This is a disambiguated text path. A remapped Esc must never submit/cancel the
+        // line on behalf of a control report; a real standalone Esc still uses its binding.
+        if (!editor.VtEscapeMayEndLine) Send(27, '\x1b');
+        bool dirty = Character('[');
+        foreach (char ch in body) dirty |= Character(ch);
+        return closed ? Character(']') || dirty : dirty;
+    }
+
     private bool Character(char ch) => ch switch
     {
         '\r' => Send(13, ch), '\t' => Send(9, ch), '\x7f' => Send(8, '\b'),
@@ -114,6 +166,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
         bool shift = ((mods - 1) & 1) != 0, alt = ((mods - 1) & 2) != 0, ctrl = ((mods - 1) & 4) != 0;
         if (final == 'u' || (final == '~' && code == 27 && fields.Length == 3))
         {
+            if (fields[0].Length == 0) return false; // CSI u with no code is not a keyboard report.
             if (final == '~' && !int.TryParse(fields[2], out code)) return false;
             int key = code switch { 13 => 13, 9 => 9, 27 => 27, 8 or 127 => 8,
                 >= 'a' and <= 'z' => code - 32, >= 'A' and <= 'Z' => code, _ => 0 };
