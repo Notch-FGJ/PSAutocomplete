@@ -148,7 +148,7 @@ Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $false }
 | 托管、发布与站点 | `gh`、`glab`、`goreleaser`、`nfpm`、`hugo` |
 | 终端、文件与配置 | `rg`、`fd`、`bat`、`starship`、`rclone`、`restic`、`chezmoi`、`yq`（Mike Farah）、`op`（1Password） |
 
-- **何时加载**：开启或列清单均不扫描 PATH、不运行 CLI。只有在文件系统位置为清单中的裸命令或 `name.exe` 补参数时，才按宿主命令优先级解析。已有专属补全器始终优先，哪怕返回零项。只会运行解析出的同名 `.exe`。别名、函数、脚本包装器、显式路径、复杂表达式和未知 CLI 保持 PowerShell 原行为。
+- **何时加载**：开启或列清单均不扫描 PATH、不运行 CLI。只有在文件系统位置为清单中的裸命令或 `name.exe` 补参数时，才按宿主命令优先级解析。已有专属补全器始终优先，哪怕返回零项。只会运行解析出的同名 `.exe`。别名和函数按调用者作用域解析：即使只在当前脚本内将 `fd` 指向 `Write-Output`，也不会启动 `fd.exe` 的适配器；显式输入 `fd.exe` 仍可补可执行文件的参数。脚本包装器、显式路径、复杂表达式和未知 CLI 保持 PowerShell 原行为。
 - **候选从哪里来**：例如 [gh](https://cli.github.com/manual/gh_completion) 生成参数为 `completion -s powershell`，[kubectl](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_completion/) 为 `completion powershell`，[Ruff](https://docs.astral.sh/ruff/configuration/) 为 `generate-shell-completion powershell`。普通生成脚本只在私有 `pwsh -NoProfile` 子进程内按需加载并复用。Cobra 类先核对生成器，再用同一 CLI 的 `__complete` 参数协议索取动态值，不把编辑中的文本当作脚本执行。[dotnet](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-complete) 和 [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/tab-completion) 走官方 `complete` 查询，并传命令内的光标位置。
 - **字面参数**：固定参数协议把正则、Docker 格式模板、`pkg@1.0` 等作为数据传递。生成脚本遇到含 shell 特殊字符的字面参数时，只从可识别的静态候选表读取选项，不将该行交给会重新解析命令的脚本。未知脚本格式在该上下文不提供候选；变量展开、参数展开（splat）、重定向和注释不由适配器处理。
 - **所有权与恢复**：这是会话级 [`-NativeFallback`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/register-argumentcompleter#-nativefallback)，不是为清单里的每个名字预注册。若该位置已有所有者，启用会报错，原配置不变；若后来被接管，停用或卸载不会覆盖对方。关闭 `NativeCompletion` 也会释放本模块的兜底和子进程。只应启用自己信任的 PATH 上的 CLI；动态查询使用该工具本身的权限与配置，例如 Kubernetes 工具可能访问当前集群。

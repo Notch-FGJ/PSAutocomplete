@@ -61,6 +61,17 @@ if ($ConsoleChild) {
             if ($line -cne 'module-line' -or [Console]::ReadLine() -cne 'tail') { throw "Actual module hook lost text or type-ahead: $mode" }
             [Console]::WriteLine("P2_MODULE_DONE_$mode")
         }
+        & {
+            Set-Alias -Scope Local fd Write-Output
+            Set-PSAutocompleteOption @{HistoryMode='Disabled'; InputMode='VT'; KeyMap=@{}; SpecCompletion=$false; HistoryCompletion=$false}
+            [Console]::WriteLine('P4_ALIAS_READY')
+            $line=PSConsoleHostReadLine
+            if ($line -cne 'fd -NoEnumerate' -or (Get-PSAutocompleteNativeAdapter | Where-Object Name -eq fd).State -ne 'NotLoaded') {
+                throw "Module read-line hook lost caller-local fd alias: [$line]"
+            }
+            [Console]::WriteLine('P4_ALIAS_DONE')
+        }
+        Set-PSAutocompleteOption @{SpecCompletion=$true; HistoryCompletion=$true}
         Register-PSAutocompleteSpec -Spec @{version=1;name='git';options=@(@{name='--cfg=';value='path'},@{name='--dir';value='path'},@{name='--repo';value='native'})} -Force
         Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
             param($wordToComplete)

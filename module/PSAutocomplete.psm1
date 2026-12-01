@@ -17,11 +17,8 @@ if (-not $existingType) {
         } finally { $pe.Dispose() }
     } finally { $stream.Dispose() }
 }
-$script:fallback = { param($wordToComplete,$commandAst,$cursorPosition)
-    $script:session.Adapters.Complete($wordToComplete,$commandAst,$cursorPosition,$ExecutionContext)
-}
-$script:session = [PSAutocomplete.EditorSession]::new($PSScriptRoot,$ExecutionContext,$script:fallback)
-$script:hook = { [System.Diagnostics.DebuggerHidden()] param() $script:session.ReadLine() }
+$script:session = [PSAutocomplete.EditorSession]::new($PSScriptRoot,$ExecutionContext)
+$script:hook = $script:session.ReaderHook
 $script:previous = $null
 $script:enabled = $false
 

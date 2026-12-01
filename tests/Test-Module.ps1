@@ -21,7 +21,8 @@ try {
     $original = Hook; $prompt = (Get-Item Function:prompt).ScriptBlock; $enc = [Console]::OutputEncoding.CodePage
     $global:LASTEXITCODE = 67
     Import-Module PSAutocomplete; $ours=Hook
-    Check ((-not (Same $original $ours)) -and $ours.Module.Name -eq 'PSAutocomplete') 'Name import did not acquire hook'
+    $owned = & (Get-Module PSAutocomplete) { $script:session.ReaderHook }
+    Check ((-not (Same $original $ours)) -and (Same $ours $owned) -and $null -eq $ours.Module) 'Name import did not acquire its caller-scope hook'
     Enable-PSAutocomplete; Enable-PSAutocomplete; Disable-PSAutocomplete; Disable-PSAutocomplete
     Check (Same (Hook) $original) 'Disable did not restore the original bound PSReadLine block'
     Enable-PSAutocomplete; Import-Module PSAutocomplete -Force; Remove-Module PSAutocomplete

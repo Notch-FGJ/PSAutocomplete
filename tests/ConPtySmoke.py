@@ -82,6 +82,12 @@ def main():
                 expect('\x1b[?2004h')
             proc.write('module-line\x07tail\r')  # Remapped Ctrl+G submits without eating Console.ReadLine's tail.
             expect('P2_MODULE_DONE_' + mode)
+        expect('P4_ALIAS_READY')
+        expect('\x1b[?2004h')
+        proc.write('fd -NoEn')
+        expect('NoEnumerate')  # Native alias parameter, not a candidate from fd.exe.
+        proc.write('\t\r')
+        expect('P4_ALIAS_DONE')
         for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
                                    ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
                                    ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),

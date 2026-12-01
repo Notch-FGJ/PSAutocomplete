@@ -36,9 +36,10 @@ public sealed class NativeAdapterSession : IDisposable
     private CompletionEngine? _query;
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
 
-    internal NativeAdapterSession(string directory, EngineIntrinsics host, ScriptBlock fallback)
+    internal NativeAdapterSession(string directory, EngineIntrinsics host, ScriptBlock? fallback = null)
     {
-        _directory = directory; _host = host; _fallback = fallback;
+        _directory = directory; _host = host;
+        _fallback = fallback ?? EditorSession.CallerHook("param($word,$ast,$cursor) $owner.Complete($word,$ast,$cursor,$ExecutionContext)", this);
         _entries = new(() => JsonSerializer.Deserialize<Entry[]>(File.ReadAllText(Path.Combine(directory, "NativeAdapters.json")),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!.ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase));
     }

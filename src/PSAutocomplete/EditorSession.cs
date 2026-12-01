@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using System.Management.Automation.Language;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -9,6 +10,26 @@ namespace PSAutocomplete;
 public sealed class EditorSession
 {
     public EditorSession() { }
+    public EditorSession(string directory, EngineIntrinsics host)
+    {
+        // Neither entry point may be a module-bound closure: even an unbound fallback
+        // inherits the wrong command scope if ReadLine entered from the module's scope.
+        ReaderHook = CallerHook("[Diagnostics.DebuggerHidden()] param() $owner.ReadLine()", this);
+        Adapters = new(directory, host);
+    }
+    public ScriptBlock? ReaderHook { get; }
+
+    // Bind just the receiver as an object constant in a fixed template, NOT its session
+    // state. No global callback table, module lookup, private PS reflection or user text.
+    internal static ScriptBlock CallerHook(string template, object owner)
+    {
+        var tree = Parser.ParseInput(template, out _, out _);
+        var call = (InvokeMemberExpressionAst)((CommandExpressionAst)((PipelineAst)tree.EndBlock.Statements[0]).PipelineElements[0]).Expression;
+        var bound = new InvokeMemberExpressionAst(call.Extent, new ConstantExpressionAst(call.Expression.Extent, owner),
+            (CommandElementAst)call.Member.Copy(), call.Arguments?.Select(a => (ExpressionAst)a.Copy()), false);
+        var statement = new PipelineAst(call.Extent, new CommandExpressionAst(call.Extent, bound, null));
+        return new ScriptBlockAst(tree.Extent, (ParamBlockAst)tree.ParamBlock.Copy(), new StatementBlockAst(call.Extent, [statement], null), false).GetScriptBlock();
+    }
     public EditorSession(string directory, EngineIntrinsics host, ScriptBlock fallback) => Adapters = new(directory, host, fallback);
     public NativeAdapterSession? Adapters { get; }
     private bool _readerEnabled;

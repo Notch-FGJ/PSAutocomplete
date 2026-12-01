@@ -28,6 +28,17 @@ try {
     Set-Alias -Name fd -Value Write-Output
     try { $null=Values 'fd --ex' } finally { Remove-Item Alias:fd }
     Check (!@(Get-PSAutocompleteNativeAdapter | Where-Object State -ne NotLoaded).Count) 'Alias, non-bare, shell syntax or unknown command started a provider'
+    # A module-bound callback would see the executable through these local shadows.
+    & {
+        Set-Alias -Scope Local fd Write-Output
+        Check ('--extension' -notin (Values 'fd --ex') -and '-NoEnumerate' -in (Values 'fd -NoEn')) 'Local alias lost native PowerShell precedence'
+        function dotnet { param([switch]$FixtureOnly) }
+        Check ('build' -notin (Values 'dotnet bu') -and '-FixtureOnly' -in (Values 'dotnet -Fix')) 'Local function lost precedence'
+        Check (!@(Get-PSAutocompleteNativeAdapter | Where-Object State -ne NotLoaded).Count) 'Shadowed adapter started or was negatively cached'
+        if (Get-Command fd.exe -CommandType Application -ErrorAction Ignore) {
+            Check ('--extension' -in (Values 'fd.exe --ex') -and '--extension' -notin (Values 'fd --ex')) 'Explicit executable or warm alias precedence lost'
+        }
+    }
     $cases=@{
         'uv run --a'='--active'; 'rg --co'='--color'; 'fd --ex'='--extension'; 'dotnet bu'='build'; 'gh rep'='repo'
         'kubectl vers'='version'; 'docker --ver'='--version'; 'rustup tool'='toolchain'; 'starship --ver'='--version'; 'winget sh'='show'
