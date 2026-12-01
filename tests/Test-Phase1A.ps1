@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([switch]$ChildRun, [switch]$ConsoleChild, [string]$CarapacePath)
+param([switch]$ChildRun, [switch]$ConsoleChild, [string]$CarapacePath, [string]$ResizeDrag, [ValidateSet('plain','wide','lost','panel')][string]$DragPrompt='plain')
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not ($ChildRun -or $ConsoleChild)) {
+if (-not ($ChildRun -or $ConsoleChild -or $ResizeDrag)) {
     & dotnet build (Join-Path $PSScriptRoot 'PSAutocomplete.Tests.csproj') -c Release --nologo --disable-build-servers
     if ($LASTEXITCODE -ne 0) { throw "Test build failed ($LASTEXITCODE)" }
     # Host.ps1 installs a global prompt and completers. Keep them out of the caller's shell.
@@ -19,6 +19,7 @@ $context = [Runtime.Loader.AssemblyLoadContext]::GetLoadContext([PSAutocomplete.
 $stream = [IO.File]::OpenRead($testDll)
 try { $null = $context.LoadFromStream($stream) } finally { $stream.Dispose() }
 
+if ($ResizeDrag) { [PSAutocomplete.Tests.Phase1B]::ReadDragFixture($ResizeDrag,$DragPrompt); return }
 if ($ConsoleChild) {
     # Driven only by fixed inputs in the optional private ConPTY smoke test.
     $file = [IO.Path]::GetTempFileName()
@@ -75,6 +76,10 @@ if ($ConsoleChild) {
         $line=PSConsoleHostReadLine
         if ($line -cne '[int]$x' -or [Console]::ReadLine() -cne 'bracket-tail') { throw "VT bracketed text or cooked tail changed: [$line]" }
         Set-PSAutocompleteOption @{SpecCompletion=$true; HistoryCompletion=$true}
+        foreach ($grow in $false,$true) {
+            [PSAutocomplete.Tests.Phase1B]::ReadResizeFixture($grow)
+            [Console]::WriteLine("P4_RESIZE_DONE_$grow")
+        }
         Register-PSAutocompleteSpec -Spec @{version=1;name='git';options=@(@{name='--cfg=';value='path'},@{name='--dir';value='path'},@{name='--repo';value='native'})} -Force
         Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
             param($wordToComplete)

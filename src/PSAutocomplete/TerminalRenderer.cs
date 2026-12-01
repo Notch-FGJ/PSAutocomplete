@@ -36,14 +36,120 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
     private int _firstGridBodyLine;
     private int _originCol;
     private int _originRow;
+    private int _width, _height, _caretRows, _drawnCursor;
+    private string? _attachedText;
+    private int _prefixUnits;
+    private int _attachedDistance; // From the anchor to the old caret on the first physical row, or -1.
+    private (int Width, int Height)? _unresolved;
+    private bool _detached, _plainFrame;
+    private string? _drawnText;
+    private (int Start, int End) _drawnSelection;
+    internal bool NeedsResizeRetry { get; private set; }
+    private string? _promptTail; // Local to this read; never restyle, re-run or log the host prompt.
+    private bool _afterPromptRow;
     private string? _styledText;
     private SyntaxHighlighter? _styles;
 
     public void CaptureOrigin()
     {
-        (int left, int top) = Console.GetCursorPosition();
-        _originCol = left;
-        _originRow = Math.Max(0, top - Console.WindowTop);
+        var view = ConsoleModeScope.View();
+        (_width,_height) = (view.Width,view.Height);
+        (_originCol,_originRow) = (view.Col,view.Row);
+        int left = view.Left+view.Col, top = view.Top+view.Row;
+        // Read only the end of the already-painted prompt. If it ended with a newline,
+        // its last non-padding cells are on the preceding row.
+        const int tail = 64;
+        int n = Math.Min(tail, _originCol);
+        _afterPromptRow = _originCol == 0;
+        if (n > 0) _promptTail = ConsoleModeScope.ReadCells(left-n, top, n, 1);
+        else if (_originRow > 0 && ConsoleModeScope.ReadCells(view.Left, top-1, _width, 1)?.TrimEnd(' ') is { } previous)
+            _promptTail = previous[Math.Max(0, previous.Length-tail)..];
+    }
+
+    // The Windows console reflows the previous frame, not the edit which woke the reader.
+    // A drag can briefly expose a clipped buffer. A missing witness is not a request to
+    // print another copy of the draft. Keep it and retry without touching host output.
+    private bool Locate(ConsoleView v, LineBuffer buffer, bool finishing = false)
+    {
+        int w=v.Width, h=v.Height, live=v.Row*w+v.Col;
+        if (_unresolved is null && w==_width)
+        {
+            if (h!=_height) _originRow=Math.Max(0,v.Row-_caretRows);
+            _height=h; return true;
+        }
+        int anchor=FindAnchor(v,live);
+        if (anchor<0 && (_detached || string.IsNullOrEmpty(_promptTail)))
+        {
+            // No prompt on this row (e.g. an empty prompt, or our own fallback row).
+            var old=new InputLayout(_drawnText ?? "", _detached ? 0 : _originCol%w,w);
+            var (r,c)=old.Position(_drawnCursor);
+            if (c==v.Col) anchor=Math.Max(0,v.Row-r)*w+(_detached ? 0 : _originCol%w);
+        }
+        if (anchor<0)
+        {
+            bool fresh=_unresolved!=(w,h);
+            _unresolved=(w,h); NeedsResizeRetry=fresh;
+            bool edited = buffer.Cursor!=_drawnCursor || (_drawnText is null ? buffer.Length!=0 : !ReferenceEquals(buffer.Text,_drawnText));
+            if (!finishing && (fresh || !edited)) return false;
+            // Truly lost (e.g. prompt scrolled offscreen) and an actual edit must be
+            // shown. Reserve one independent row, never forget the host's original tail.
+            if (!_detached) { anchor=(v.Row+1)*w; _detached=true; }
+            else anchor=Math.Max(0,v.Row-_caretRows)*w;
+        }
+        (_originRow,_originCol)=(anchor/w,anchor%w);
+        (_width,_height)=(w,h); _unresolved=null; NeedsResizeRetry=false;
+        return true;
+    }
+
+    private int FindAnchor(ConsoleView v, int live)
+    {
+        if (string.IsNullOrEmpty(_promptTail)) return -1;
+        int w=v.Width, first=Math.Max(0,v.Row+1-ConsoleModeScope.MaxReadCells/w), start=first*w;
+        if (ConsoleModeScope.ReadCells(v.Left,v.Top+first,w,v.Row-first+1) is not { } cells) return -1;
+        var before=cells.AsSpan(0,live-start);
+        var tail=_promptTail.AsSpan();
+        // The original attached draft, not text subsequently edited on a fallback row,
+        // distinguishes this prompt from previous commands with the same prompt text.
+        Span<char> witness=stackalloc char[128];
+        int n=EncodeCells(_attachedText.AsSpan(0,_prefixUnits),witness,out _);
+        var prefix=witness[..n];
+        for (int count=before.Length; count>0;)
+        {
+            int i=before[..count].LastIndexOf(tail[0]);
+            if (i<0) break;
+            count=i;
+            int p=MatchCells(before,i,tail,w);
+            if (p<0) continue;
+            if (_afterPromptRow) p=((p-1)/w+1)*w;
+            if (p>before.Length) continue;
+            if ((prefix.Length>0 && MatchCells(cells,p,prefix,w)>=0) ||
+                (!_detached && _attachedDistance>=0 && p==before.Length-_attachedDistance))
+            {
+                _detached=false;
+                return start+p;
+            }
+        }
+        // The prompt can be clipped while its draft is still visible. Reuse that input
+        // only if its entire old prefix reaches the *live hardware caret* exactly.
+        if (_drawnCursor is >0 and <=64)
+        {
+            n=EncodeCells(_drawnText.AsSpan(0,_drawnCursor),witness,out bool complete);
+            if (complete)
+                for (int p=before.Length-n; p>=Math.Max(0,before.Length-2*n); p--)
+                    if (MatchCells(before,p,witness[..n],w)==before.Length) return start+p;
+        }
+        return -1;
+    }
+
+    private static int MatchCells(ReadOnlySpan<char> cells, int p, ReadOnlySpan<char> witness, int width)
+    {
+        for (int j=0;j<witness.Length;j++)
+        {
+            // Windows wraps a double-cell glyph as a unit, padding a lone rightmost cell.
+            if (j+1<witness.Length && witness[j+1]==ConsoleModeScope.TrailingCell && p%width==width-1 && p<cells.Length && cells[p]==' ') p++;
+            if (p>=cells.Length || cells[p++]!=witness[j]) return -1;
+        }
+        return p;
     }
 
     private SyntaxHighlighter Styles(string text)
@@ -56,15 +162,26 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         return _styles;
     }
 
-    public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory)
+    public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory, bool resizeOnly = false)
     {
-        int w = Math.Max(1, Console.WindowWidth), h = Math.Max(1, Console.WindowHeight);
+        var view = ConsoleModeScope.View();
+        if (!Locate(view,buffer)) return false;
+        var (w,h) = (view.Width,view.Height);
         var layout = new InputLayout(buffer.Text, _originCol, w);
         var (row, col) = layout.Position(buffer.Cursor);
         int reserve = (menu.Mode != MenuMode.Hidden || (options.LayoutMode == LayoutMode.StackedSections && showHistory)) && w >= 12 && h >= 4 ? Math.Min(3, h - 2) : 0;
         int visible = Math.Min(h - reserve, layout.Rows.Count);
         var lines = BuildMenuLines(menu, isBusy, w, h, h - visible, filter, showHistory);
         int menuCount = Math.Min(lines.Count, h - visible);
+        bool plain = menuCount==0 && visible==layout.Rows.Count && _originRow+visible<=h;
+        if (resizeOnly && !_detached && plain && _plainFrame && ReferenceEquals(buffer.Text,_drawnText) &&
+            buffer.Cursor==_drawnCursor && _drawnSelection==(buffer.SelectionStart,buffer.SelectionEnd) && (view.Col,view.Row)==(col,_originRow+row))
+        {
+            // A fully visible draft uses genuine soft wraps. ConPTY already reflowed it;
+            // don't clear and redraw at coordinates that may change in the next drag tick.
+            Remember(buffer,layout,row,col,0,visible,plain); return false;
+        }
+        int unscrolled = _originRow;
         var sb = new StringBuilder(BeginSync).Append(HideCursor);
         MakeRoom(sb, h, visible + menuCount);
         MoveTo(sb, layout.Rows[0].Column, _originRow);
@@ -75,7 +192,10 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         for (int i = 0; i < visible; i++)
         {
             int source = i == 0 && visible > 1 ? 0 : i + skip;
-            MoveTo(sb, layout.Rows[source].Column, _originRow + i);
+            // A CUP before a soft continuation turns it into an independent physical
+            // line. Only reposition for a hard newline or a jump across clipped rows.
+            if (i==0 || (i==1 && skip>0) || layout.Rows[source].Start!=layout.Rows[source-1].End)
+                MoveTo(sb, layout.Rows[source].Column, _originRow + i);
             layout.AppendRow(sb, source, styles, ref token, buffer.SelectionStart, buffer.SelectionEnd);
         }
         for (int i = 0; i < menuCount; i++)
@@ -84,13 +204,47 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
             sb.Append(lines[i]);
         }
         MoveTo(sb, col, _originRow + row - skip);
-        Console.Write(sb.Append(ShowCursor).Append(EndSync).ToString());
+        string frame=sb.Append(ShowCursor).Append(EndSync).ToString();
+        if (ConsoleModeScope.View()!=view)
+        {
+            _originRow=unscrolled; _unresolved=(w,h); NeedsResizeRetry=true; return false;
+        }
+        Console.Write(frame);
+        Remember(buffer,layout,row,col,skip,visible,plain);
         return _firstGridBodyLine < menuCount;
+    }
+
+    private void Remember(LineBuffer buffer, InputLayout layout, int row, int col, int skip, int visible, bool plain)
+    {
+        _plainFrame=plain && !_detached; _drawnText=buffer.Text;
+        _drawnSelection=(buffer.SelectionStart,buffer.SelectionEnd);
+        _drawnCursor = buffer.Cursor;
+        _caretRows = row - skip;
+        if (!_detached)
+        {
+            _attachedDistance = row == 0 ? col-_originCol : -1;
+            _attachedText=buffer.Text;
+            _prefixUnits=skip>0 && visible==1 ? 0 : Math.Min(16,layout.Rows[0].End);
+        }
+    }
+
+    private static int EncodeCells(ReadOnlySpan<char> text, Span<char> cells, out bool complete)
+    {
+        int n=0, used=0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            int size=TextWidth.GetRuneWidth(rune);
+            if (!rune.IsBmp || Rune.IsControl(rune) || size is not (1 or 2) || n+size>cells.Length) break;
+            cells[n++]=(char)rune.Value;
+            if (size==2) cells[n++]=ConsoleModeScope.TrailingCell;
+            used++;
+        }
+        complete=used==text.Length;
+        return n;
     }
 
     private void MakeRoom(StringBuilder sb, int height, int rows)
     {
-        _originRow = Math.Min(_originRow, height - 1);
         int scroll = Math.Max(0, _originRow + rows - height);
         if (scroll == 0) return;
         MoveTo(sb, 0, height - 1);
@@ -100,7 +254,9 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
 
     public void FinalizeLine(LineBuffer buffer, bool writeNewLine)
     {
-        int w = Math.Max(1, Console.WindowWidth), h = Math.Max(1, Console.WindowHeight);
+        var view = ConsoleModeScope.View();
+        Locate(view,buffer,finishing:true);
+        var (w,h) = (view.Width,view.Height);
         var layout = new InputLayout(buffer.Text, _originCol, w);
         var sb = new StringBuilder(BeginSync).Append(HideCursor);
         MakeRoom(sb, h, Math.Min(h, layout.Rows.Count));
@@ -110,9 +266,10 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         var styles = Styles(buffer.Text);
         for (int i = 0; i < layout.Rows.Count; i++)
         {
-            if (i > 0 && physical == h - 1) { MoveTo(sb, 0, physical); sb.Append("\r\n"); }
-            else if (i > 0) physical++;
-            MoveTo(sb, layout.Rows[i].Column, physical);
+            bool soft = i>0 && layout.Rows[i].Start==layout.Rows[i-1].End && layout.Rows[i].Start!=layout.Rows[i].End;
+            if (i>0 && physical==h-1) { if (!soft) { MoveTo(sb,0,physical); sb.Append("\r\n"); } }
+            else if (i>0) physical++;
+            if (!soft) MoveTo(sb, layout.Rows[i].Column, physical);
             layout.AppendRow(sb, i, styles, ref token, 0, 0);
         }
         MoveTo(sb, layout.Position(buffer.Length).Col, physical);

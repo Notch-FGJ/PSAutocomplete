@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using static PSAutocomplete.Tests.Phase1A;
 
@@ -14,6 +15,131 @@ public static class Phase1B
     }
     public static string ReadFixture(string path, bool vt, string paste) =>
         Reader.ReadInteractiveLine(new HistoryStore(path), vt, new Clipboard(paste));
+
+    // Ctrl+V from the ConPTY driver samples the live caret on the input thread, without
+    // moving it, querying the terminal over stdin or reading the system clipboard.
+    private sealed class ResizeProbe(string prompt, string draft, int width) : ITextClipboard
+    {
+        public bool Sampled;
+        public bool Write(string value) => false;
+        public string? Read() { Inspect(true); Sampled=true; return null; }
+        public void Inspect(bool editing)
+        {
+            Check(Console.WindowWidth == width,"Resize checkpoint reached at wrong width");
+            int left=Console.WindowLeft, top=Console.WindowTop;
+            string screen=ConsoleModeScope.ReadCells(left,top,width,Console.WindowHeight) ?? throw new Exception("Cannot read fixture screen");
+            int start=screen.IndexOf(prompt,StringComparison.Ordinal);
+            Check(start>=0,"Resize erased the host prompt");
+            int end=start+prompt.Length, baseRow=end/width;
+            var layout=new InputLayout(draft,end%width,width);
+            for(int i=0; i<layout.Rows.Count; i++)
+            {
+                var r=layout.Rows[i]; string shown=(r.HasPrompt?" >> ":"")+draft[r.Start..r.End];
+                Check(screen.AsSpan((baseRow+i)*width+r.Column).StartsWith(shown,StringComparison.Ordinal),"Draft misplaced after resize");
+            }
+            var (r0,c0)=editing ? layout.Position(draft.Length-2) : (layout.Rows.Count,0);
+            Check(Console.GetCursorPosition()==(left+c0,top+baseRow+r0),"Misplaced hardware caret after resize");
+        }
+    }
+    public static void ReadResizeFixture(bool grow)
+    {
+        Console.Clear();
+        string prompt="START|"+new string('p',48)+"|P4_PROMPT_END"; // 68 cells, including color-free suffix
+        Console.Write("\x1b[34m"+prompt+"\x1b[0m");
+        string draft=grow ? "first _END\nsecondZXY" : "draftZXY"; // Repeat the short prompt tail inside the draft.
+        var probe=new ResizeProbe(prompt,draft,grow?120:32);
+        var options=new EditorOptions { HistoryMode=HistoryMode.Disabled, NativeCompletion=false };
+        string submitted=Reader.ReadInteractiveLine(new HistoryStore(options:options), vtInput:grow, clipboard:probe, options:options);
+        Check(probe.Sampled && submitted==draft,"Resize changed submitted text or skipped live check");
+        probe.Inspect(false);
+    }
+
+    // Observe the SAME read without injecting a key to force a repaint. Only stable,
+    // correct cells + caret release the driver to perform the next real resize/edit.
+    private sealed class DragProbe(string ack, string prompt, string variant)
+    {
+        internal const string Prompt = @"PS E:\Projects\PSAutocomplete> ";
+        internal const string Previous = Prompt + "Import-Module ./bin/Release/PSAutocomplete/PSAutocomplete.psd1";
+        internal const string Before = "把光标移到草稿中间, ", After = "缩窄窗口再放宽";
+        // Change exactly one synthetic prompt cell, without moving the caret. This makes
+        // temporary loss of the *current* tail reproducible; the older identical prompt
+        // remains present throughout. No interactive host or real prompt is modified.
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern bool WriteConsoleOutputCharacterW(nint h, in char ch, uint count, ConsoleCoord at, out uint written);
+        [DllImport("kernel32.dll")] private static extern nint GetStdHandle(int kind);
+        private bool _masked;
+        private void Mark(int w, bool masked)
+        {
+            var v=ConsoleModeScope.View();
+            int pos=((Previous.Length+w-1)/w)*w+Prompt.IndexOf('>');
+            char ch=masked ? '#' : '>';
+            Check(WriteConsoleOutputCharacterW(GetStdHandle(-11),in ch,1,new((short)(v.Left+pos%w),(short)(v.Top+pos/w)),out uint n) && n==1,"Could not mark disposable prompt cell");
+            _masked=masked;
+        }
+        internal void Watch()
+        {
+            int step=0;
+            foreach (var (width, insert) in new[]{(120,""),(19,""),(8,""),(8,"对照"),(36,"对照"),(114,"对照")})
+            {
+                long deadline=Environment.TickCount64+5000;
+                while (true)
+                {
+                    try { Inspect(width,insert,false); break; }
+                    catch (Exception ex) when (ex is InvalidOperationException)
+                    {
+                        if (Environment.TickCount64>=deadline) { File.WriteAllText(ack+"error",ex.Message); throw; }
+                        Thread.Sleep(12);
+                    }
+                }
+                step++;
+                if (variant=="lost" && step is 1 or 4) Mark(width,step==1);
+                File.WriteAllText(ack+step, "");
+            }
+        }
+        internal void Inspect(int w, string insert, bool submitted)
+        {
+            var v=ConsoleModeScope.View();
+            if (v.Width!=w) throw new InvalidOperationException($"Expected {w} columns, got {v.Width}");
+            int h=v.Height, left=v.Left, top=v.Top;
+            string cells=ConsoleModeScope.ReadCells(left,top,w,h) ?? throw new InvalidOperationException("Cannot read drag fixture screen");
+            int start=cells.IndexOf(Previous,StringComparison.Ordinal);
+            if (start<0) throw new InvalidOperationException($"Drag {w} cols misplaced prior host output; caret={v.Col},{v.Row}; cells=[{cells.TrimEnd()}]");
+            int p=((start+Previous.Length+w-1)/w)*w, wantCaret=-1;
+            string display=(_masked ? prompt.Replace('>','#') : prompt)+Before+insert+After;
+            var expected=Enumerable.Repeat(' ',cells.Length).ToArray();
+            Previous.CopyTo(0,expected,start,Previous.Length);
+            // Independent cell oracle for these ASCII + double-cell BMP characters.
+            for(int i=0;i<display.Length;i++)
+            {
+                char c=display[i]; bool wide=c>127;
+                if (wide && p%w==w-1) p++;
+                if (i==display.Length-After.Length) wantCaret=p;
+                expected[p++]=c; if(wide) expected[p++]='\0';
+            }
+            if (variant=="panel" && !submitted && w>=12)
+            {
+                int menu=(p/w+1)*w;
+                if (!cells.AsSpan(menu,w).Contains("History",StringComparison.Ordinal)) throw new InvalidOperationException($"Missing reflowed history panel at {w} columns");
+                cells.AsSpan(menu,w).CopyTo(expected.AsSpan(menu)); // Only this one known header row is exempt from the blank-tail check.
+            }
+            for(int i=start;i<cells.Length;i++)
+                if (expected[i]!='\0' && expected[i]!=cells[i]) throw new InvalidOperationException($"Drag {w} cols, cell {i%w},{i/w}: expected {(int)expected[i]}, got {(int)cells[i]}");
+            if(submitted) wantCaret=(p/w+1)*w;
+            if (v.Col!=wantCaret%w || v.Row!=wantCaret/w) throw new InvalidOperationException($"Drag at {w} columns misplaced the hardware caret");
+        }
+    }
+    public static void ReadDragFixture(string ack, string variant)
+    {
+        string prompt=DragProbe.Prompt+(variant=="wide" ? "中> " : "");
+        Console.Clear(); Console.WriteLine(DragProbe.Previous); Console.Write(prompt);
+        var probe=new DragProbe(ack,prompt,variant);
+        var o=new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, NativeCompletion=false, SpecCompletion=false, HistoryCompletion=false, ShowHints=false };
+        var watch=Task.Run(probe.Watch); File.WriteAllText(ack+"ready", "");
+        string line=Reader.ReadInteractiveLine(new HistoryStore(options:o),options:o);
+        watch.GetAwaiter().GetResult();
+        Check(line==DragProbe.Before+"对照"+DragProbe.After,"Round-trip drag changed submitted text");
+        probe.Inspect(114,"对照",true); File.WriteAllText(ack+"done", "");
+    }
 
     public static string[] Replay()
     {

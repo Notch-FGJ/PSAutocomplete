@@ -8,7 +8,9 @@
 | :--- | :--- |
 | Windows / PowerShell 7.7.0 / WezTerm（原 PoC 交互记录） | 实时网格、方向键预览、原位编辑与历史切换。 |
 | Windows / PowerShell 7.6.7 / .NET 10.0.13 | Release 构建、编辑状态机回放、原生命令名和 `uv`、`fd`、`rg`、`dotnet` 五组补全探针，以及成功/异常/取消后的退出码。 |
-| 同机独立 Windows ConPTY（固定输入驱动） | Win32：中文与 emoji、跨提示符输入、取消、修饰键和多行编辑。VT：括号粘贴、撤销/重做、多行历史回放，提交后由另一个控制台读取者取走尾随输入。真实输入法、系统剪贴板和终端显示手感由人工验收。 |
+| 同机独立 Windows ConPTY（固定输入驱动） | Win32：中文与 emoji、跨提示符输入、取消、修饰键和多行编辑。VT：括号粘贴、撤销/重做、多行历史回放，提交后由另一个控制台读取者取走尾随输入。在同一次读行中从 120 列连续缩到 8 列，在草稿中间插字，再放宽；直接检查上一条输出、提示符、唯一的草稿、硬件光标与提交文本。真实输入法、系统剪贴板和终端显示手感由人工验收。 |
+
+**已知问题（未解决）：终端缩放后的输入行重绘。** 在 WezTerm 和 Windows Terminal 的实际使用中，编辑同一条命令时连续缩窄、放宽窗口，再继续输入，当前行的 PowerShell 提示符（如 `PS E:\Projects\PSAutocomplete> `）有时会消失，即使上一条输出和草稿仍正常可见。另在 WezTerm 中观测到回宽后，窗口显示的光标列与 Win32 控制台报告值短暂不同；它与提示符消失的关系尚未确定。
 
 ---
 
@@ -283,6 +285,8 @@ Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Regi
 .\tests\Test-NativeAdapters.ps1  # 首用、实装 CLI、缓存、所有权、超时/取消和回收
 # 上一步构建后，在独立 Windows ConPTY 中运行 Win32 和 VT 两种输入路径
 uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
+# 只跑连续拖窗：同一条草稿、普通/宽字提示符、临时失去参照和历史面板
+# uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py --resize-only
 # 可选：给出可信 carapace.exe 路径，在一次性子会话注册真实 git 桥；测试不会下载/安装
 # uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py --carapace C:\path\to\carapace.exe
 ```

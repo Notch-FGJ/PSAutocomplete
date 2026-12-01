@@ -4,10 +4,52 @@ from pathlib import Path
 from queue import Empty, Queue
 from shutil import which
 from statistics import median
+from tempfile import TemporaryDirectory
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 
 from winpty import Backend, PtyProcess
+
+
+def resize_drag(shell, root, prompt):
+    with TemporaryDirectory(prefix='psac-drag-') as tmp:
+        ack = Path(tmp) / 'sample'
+        # A full-width panel rule can temporarily reflow into 15 rows. Leave enough
+        # height to distinguish overwritten host output from normal viewport scrolling.
+        height = 48 if prompt == 'panel' else 30
+        proc = PtyProcess.spawn([shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                                 str(root / 'tests/Test-Phase1A.ps1'), '-ResizeDrag', str(ack), '-DragPrompt', prompt],
+                                cwd=str(root), backend=Backend.ConPTY, dimensions=(height, 120))
+        output = []
+        def drain():
+            try:
+                while True:
+                    output.append(proc.read(4096))
+            except (EOFError, ConnectionError):
+                pass
+        Thread(target=drain, daemon=True).start()
+        def wait(suffix):
+            file = ack.with_name(ack.name + str(suffix)); end = monotonic() + 10
+            while not file.exists():
+                error = ack.with_name(ack.name + 'error')
+                if error.exists(): raise RuntimeError(f'Drag checkpoint {suffix}: {error.read_text(encoding="utf-8")}')
+                if not proc.isalive() or monotonic() > end:
+                    raise RuntimeError(f'Drag checkpoint {suffix}: {"".join(output)[-1800:]!r}')
+                sleep(.01)
+        try:
+            wait('ready'); proc.write('把光标移到草稿中间, 缩窄窗口再放宽' + '\x1b[D' * 7 + ('\x12' if prompt == 'panel' else '')); wait(1)
+            for n, widths in enumerate(((76,57,40,32,24,19),(16,13,11,10,9,8),(),
+                                        (9,12,17,25,36),(53,82,114)), 2):
+                for w in widths:
+                    proc.setwinsize(height,w)
+                    if prompt == 'plain': sleep(.09)  # Steady drag across idle repaints; other cases coalesce bursts.
+                if n == 4: proc.write('对照')
+                wait(n)
+            proc.write('\r'); wait('done')
+            if proc.wait() != 0: raise RuntimeError(f'Drag submission: {"".join(output)[-1600:]!r}')
+            print(f'PASS continuous passive ConPTY drag (prompt={prompt}): 8-column edit, exact prior output, one draft, caret and submission')
+        finally:
+            proc.close(force=True)
 
 
 def main():
@@ -17,7 +59,12 @@ def main():
         raise RuntimeError('pwsh.exe is required')
     parser = ArgumentParser()
     parser.add_argument('--carapace', type=Path, help='Optional trusted carapace.exe (1.8.5 tested); no install or download')
+    parser.add_argument('--resize-only', action='store_true', help='Run just the same-read drag regression')
     args = parser.parse_args()
+    for prompt in ('plain', 'wide', 'lost', 'panel'):
+        resize_drag(shell, root, prompt)
+    if args.resize_only:
+        return
     bridge = ['-CarapacePath', str(args.carapace.resolve(strict=True))] if args.carapace else []
     # Only this child and its throwaway history file receive our fixed input.
     proc = PtyProcess.spawn([shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
@@ -91,6 +138,17 @@ def main():
         expect('P4_VT_TEXT_READY')
         expect('\x1b[?2004h')
         proc.write('\x1b[int]$x\rbracket-tail\r')
+        for grow in (False, True):
+            expect('P4_PROMPT_END')
+            if grow:
+                expect('\x1b[?2004h')
+            proc.write('first _END\nsecondXY' if grow else 'draftXY')
+            expect('secondXY' if grow else 'draftXY')
+            proc.setwinsize(30 if grow else 16, 120 if grow else 32)
+            proc.write('\x1b[D\x1b[DZ')  # Insert in the middle after the resize.
+            expect('secondZ' if grow else 'draftZ')
+            proc.write('\x16\r')  # Sample actual cells/caret, then check final drawing and returned text.
+            expect(f'P4_RESIZE_DONE_{grow}')
         for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
                                    ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
                                    ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),
@@ -148,7 +206,7 @@ def main():
         Thread(target=lambda: exit_code.put(proc.wait()), daemon=True).start()
         if exit_code.get(timeout=6) != 0:
             raise RuntimeError('Private pwsh did not exit successfully')
-        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks preserve cooked tail; spec path (including quotes), dynamic values and two-tier latency')
+        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks preserve cooked tail; shrink/grow preserve prompt, draft and caret; spec path (including quotes), dynamic values and two-tier latency')
     finally:
         proc.close(force=True)
 

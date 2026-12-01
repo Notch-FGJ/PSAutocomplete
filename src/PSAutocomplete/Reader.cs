@@ -35,18 +35,25 @@ public static class Reader
             try
             {
                 var records = new InputRecord[64];
-                bool dirty = true;
+                bool dirty = true, resizePending = false, idleReflow = false;
                 while (!editor.Finished && !engine.IsShutdown)
                 {
                     if (Interlocked.Exchange(ref latest, null) is { } snap)
                         dirty |= editor.Apply(snap);
-                    if (dirty && renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory) && observer is not null)
-                        editor.GridWritten();
-                    dirty = false;
+                    if (dirty || idleReflow)
+                    {
+                        if (renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory, resizeOnly: !dirty) && observer is not null)
+                            editor.GridWritten();
+                        dirty = resizePending = idleReflow = false;
+                    }
                     int ready = console.WaitForInputOrWake(wake.SafeWaitHandle.DangerousGetHandle(), (uint)(vt?.WaitMilliseconds ?? 80));
                     if (ready != 0)
                     {
-                        if (ready < 0 && vt is not null) dirty |= vt.FinishLoneEscape();
+                        if (ready < 0)
+                        {
+                            idleReflow = resizePending || renderer.NeedsResizeRetry;
+                            if (vt is not null) dirty |= vt.FinishLoneEscape();
+                        }
                         continue;
                     }
                     // With custom bindings any decoded chord could submit. Leave the OS tail for its next reader.
@@ -54,7 +61,9 @@ public static class Reader
                     for (int i = 0; i < count; i++)
                     {
                         ref var rec = ref records[i];
-                        if (rec.EventType == ConsoleModeScope.WindowBufferSizeEventType) dirty = true;
+                        // Let the terminal reflow between drag events. Actual edits still
+                        // paint immediately; menus and clipped views settle on the idle wake.
+                        if (rec.EventType == ConsoleModeScope.WindowBufferSizeEventType) resizePending = true;
                         if (rec.EventType != ConsoleModeScope.KeyEventType) continue;
                         ushort remaining;
                         dirty |= vt is null ? editor.HandleKey(rec.KeyEvent, out remaining) : vt.Feed(rec.KeyEvent, out remaining);

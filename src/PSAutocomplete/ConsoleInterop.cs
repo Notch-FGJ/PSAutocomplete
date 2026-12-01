@@ -7,7 +7,7 @@ internal struct InputRecord
 {
     [FieldOffset(0)] public ushort EventType;
     [FieldOffset(4)] public KeyEventRecord KeyEvent;
-    [FieldOffset(4)] public WindowBufferSizeRecord WindowBufferSizeEvent;
+    [FieldOffset(4)] public ConsoleCoord WindowBufferSizeEvent;
 }
 
 [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode)]
@@ -28,11 +28,21 @@ internal struct KeyEventRecord
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal struct WindowBufferSizeRecord
+internal readonly record struct ConsoleCoord(short X, short Y);
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct ConsoleRect { public short Left, Top, Right, Bottom; }
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct ScreenBufferInfo
 {
-    public short X;
-    public short Y;
+    public ConsoleCoord Size, Cursor;
+    public ushort Attributes;
+    public ConsoleRect Window;
+    public ConsoleCoord MaximumWindowSize;
 }
+
+internal readonly record struct ConsoleView(int Left, int Top, int Width, int Height, int Col, int Row);
 
 internal sealed class ConsoleModeScope : IDisposable
 {
@@ -92,6 +102,40 @@ internal sealed class ConsoleModeScope : IDisposable
         nint[] lpHandles,
         bool bWaitAll,
         uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool ReadConsoleOutputW(nint handle, [Out] uint[] cells, ConsoleCoord size, ConsoleCoord start, ref ConsoleRect rect);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleScreenBufferInfo(nint handle, out ScreenBufferInfo info);
+
+    // Independent Console.WindowWidth/Top/GetCursorPosition calls can describe different
+    // frames during a drag. One console request gives us a consistent viewport and caret.
+    internal static ConsoleView View()
+    {
+        if (!GetConsoleScreenBufferInfo(GetStdHandle(StdOutputHandle), out var info))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var r = info.Window;
+        return new(r.Left,r.Top,r.Right-r.Left+1,r.Bottom-r.Top+1,
+            Math.Clamp((int)info.Cursor.X,(int)r.Left,r.Right)-r.Left,
+            Math.Clamp((int)info.Cursor.Y,(int)r.Top,r.Bottom)-r.Top);
+    }
+
+    internal const char TrailingCell = '\uffff'; // COMMON_LVB_TRAILING_BYTE in a CHAR_INFO cell.
+    // CHAR_INFO is one UTF-16 cell plus attributes. Preserve cell positions (including wide
+    // glyph continuations), not just a stream of characters. No terminal query/input traffic.
+    internal const int MaxReadCells = 131072;
+    internal static string? ReadCells(int left, int top, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || (long)width * height > MaxReadCells || left < 0 || top < 0 ||
+            left + width > short.MaxValue || top + height > short.MaxValue) return null;
+        var rect = new ConsoleRect { Left=(short)left, Top=(short)top, Right=(short)(left+width-1), Bottom=(short)(top+height-1) };
+        var requested = rect;
+        var cells = new uint[width * height];
+        if (!ReadConsoleOutputW(GetStdHandle(StdOutputHandle), cells, new((short)width,(short)height), default, ref rect) ||
+            rect.Left != requested.Left || rect.Top != requested.Top || rect.Right != requested.Right || rect.Bottom != requested.Bottom) return null;
+        return string.Create(cells.Length, cells, static (s, c) => { for (int i=0; i<s.Length; i++) s[i]=(c[i] & 0x02000000) != 0 ? TrailingCell : (char)c[i]; });
+    }
 
     private bool _bracketed;
     public ConsoleModeScope() : this(false) { }
