@@ -65,11 +65,11 @@ try {
     Register-PSAutocompleteSpec -Path $specFile
     $names=@(Get-PSAutocompleteSpec | Where-Object Enabled | ForEach-Object Name)
     Check (($names -join ',') -eq 'agy,git,teamctl') 'Active spec list'
-    $custom=@{version=1;name='git';subcommands=@(@{name='company'})}
+    $custom=@{version=1;name='git';subcommands=@(@{name='company';argument='path';showPathsOnEmpty=$false})}
     $rejected=$false; try { Register-PSAutocompleteSpec -Spec $custom } catch { $rejected=$true }; Check $rejected 'Unforced built-in override'
     Register-PSAutocompleteSpec -Spec $custom -Force
     Check ((Get-PSAutocompleteSpec | Where-Object Name -eq git).Source -eq 'Session') 'Session override missing'
-    foreach($bad in @(@{version=1;name='git';script='no'},@{version=2;name='git'},@{version=1;name='git';options=@(@{name='--x';value='script'})})) {
+    foreach($bad in @(@{version=1;name='git';script='no'},@{version=2;name='git'},@{version=1;name='git';argument='native';showPathsOnEmpty=$false},@{version=1;name='git';options=@(@{name='--x';value='script'})})) {
         $rejected=$false; try { Register-PSAutocompleteSpec -Spec $bad -Force } catch { $rejected=$true }; Check $rejected 'Invalid replacement accepted'
     }
     $ps=[powershell]::Create(); try {

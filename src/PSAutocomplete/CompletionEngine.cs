@@ -120,12 +120,19 @@ internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : I
                 powershell: ps);
 
             var items = new List<CompletionItem>(cc.CompletionMatches.Count);
-            foreach (CompletionResult match in cc.CompletionMatches) items.Add(CompletionItem.FromNative(match));
+            bool hidePaths = req.PathHint == NativePathHint.Suppress;
+            foreach (CompletionResult match in cc.CompletionMatches)
+            {
+                // Filter by provider type, not label or spelling. Registered completers can
+                // still add options/values, including ones missing from an installed spec.
+                if (hidePaths && match.ResultType is CompletionResultType.ProviderItem or CompletionResultType.ProviderContainer) continue;
+                items.Add(CompletionItem.FromNative(match));
+            }
 
             var result = new CompletionSnapshot(req.Revision, req.Text, req.Cursor, cc.ReplacementIndex, cc.ReplacementLength, items);
             // Declared path slots use the host's current PowerShell provider/location. The prefix is
             // passed as data, never as script; reuse the cancellable pipeline and exit-code guard.
-            if (!_shutdown && req.Path is { } path && path.Range.Valid(req.Text) &&
+            if (!_shutdown && req.PathHint is NativePathHint.Lookup path && path.Range.Valid(req.Text) &&
                 !(new EditRange(cc.ReplacementIndex, cc.ReplacementLength) == path.Range &&
                   items.Any(i => i.ResultType is CompletionResultType.ProviderItem or CompletionResultType.ProviderContainer)))
             {

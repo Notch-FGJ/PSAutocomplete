@@ -141,7 +141,7 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 
 **终端粘贴与编辑器读取剪贴板是两条路径。** 默认 Win32 读法下 ConPTY 会去掉括号标记，终端粘贴像连续键入：例如粘入 `Write-Output two`，按一次 Ctrl+Z 只撤回 `two`，前面的命令和空格保留。终端粘贴多行还可能等同于逐行按 Enter。发给编辑器的 Ctrl+V 和 VT 括号粘贴都有整段边界，各可一次撤回。PoC 不用输入速度猜测粘贴。VT 路径不请求 Win32 键盘报告，以免把已入队的编码串留给接下来的控制台程序。
 
-在 PoC 会话中可运行以下探针。`Host.ps1` 在找到相应 CLI 时注册实验补全器；输出为各输入的原生匹配数和探针耗时，不含键盘或终端绘制耗时。
+演示宿主 [Host.ps1](Host.ps1) 在启动时运行已安装 CLI 自带的生成器：`uv generate-shell-completion powershell`、`rg --generate complete-powershell`、`fd --gen-completions powershell`，并加载生成的 PowerShell 补全脚本。`dotnet` 则用一层适配器在补全时调用 `dotnet complete --position`。这些都是原生层来源，不是内置 JSON Spec。仅导入模块不运行生成器，原生层复用当前会话已有的补全器。以下探针输出原生匹配数和耗时，不含键盘或终端绘制。
 
 ```powershell
 [PSAutocomplete.Reader]::RunCompletionProbes(@('Get-Ch', 'uv run --a', 'fd --ex', 'rg --co', 'dotnet bu'))
@@ -201,7 +201,10 @@ Set-PSAutocompleteOption -Reset
 | `version`、`name`、`description` | 根对象必须有 `"version": 1` 和命令名；描述可选，显示为详情。字段名使用示例中的小驼峰拼写。 |
 | `subcommands`、`options` | 每个命令节点可有子命令数组和本节点的选项数组；子命令递归使用相同节点格式（无 `version`）。选项名区分大小写，例如 Git 的 `-C` 与 `-c`。 |
 | 选项的 `choices` / `value` | 二选一。`choices` 为字符串数组，静态值按 PowerShell 字面量引用。`value` 可为 `text`（消费一个普通参数）、`path`（宿主当前目录/PowerShell provider 的文件名）、`native`（动态值由已有的原生补全器提供）。均省略即开关；名字尾部的 `=` 表示附着值形式，如 `--config=`。 |
+| 节点的 `showPathsOnEmpty` | 默认 `true`。`argument: "path"` 的节点可设为 `false`：尚未开始输入第一个位置参数时先展示选项。内置仅 `git status` 启用此偏好；输入 `sr`、`.\`、`-- ` 或已经给出路径后，仍正常补路径。`git add` 保留默认。 |
 | 节点的 `argument` | 可为 `path` 或 `native`，指定位置参数来源。Spec 按光标所在的字面命令/参数解析；管道、分号、前置命令和行中替换保留其余文本。未知选项、变量表达式、重定向、`--%` 等复杂上下文交给原生引擎。 |
+
+在 `choices` 枚举值位置（包括零匹配）或上述暂不列路径的空位，原生层只滤掉 PowerShell 标为 `ProviderItem` / `ProviderContainer` 的候选，不按文本猜测文件名。其他原生候选和独立历史来源照常；`cd E:` 仍按 PowerShell 的盘内当前位置补全。
 
 Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Register-ArgumentCompleter -Native` 注册；模块不会接管这份注册表。与 [carapace 的 PowerShell 注册方式](https://carapace-sh.github.io/carapace-bin/setup.html#powershell) 共用时，列表和详情忽略第三方 SGR 配色，使用模块主题，插入文本不裁剪。
 

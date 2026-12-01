@@ -144,6 +144,29 @@ if ($output.Count -ne $cases.Count -or @($output -notmatch ' -> [1-9]\d* matches
 if ($global:LASTEXITCODE -ne 47) { throw 'Successful completion overwrote LASTEXITCODE' }
 "PASS $($cases.Count) native probes and successful completion exit-code preservation"
 
+# Use known repository entries as native fallback witnesses; history is off in this probe.
+Push-Location -LiteralPath $repoRoot
+try {
+    $probe = [PSAutocomplete.Tests.Phase3]
+    $labels = $probe::GridLabels('git status ')
+    if ('--short' -notin $labels -or 'src' -in $labels -or 'Host.ps1' -in $labels) { throw "Blank status grid: $labels" }
+    foreach ($inputLine in 'git status sr','git status .\sr','git status -- ','git add ') {
+        if ('src' -notin $probe::GridLabels($inputLine)) { throw "Expected a directory for [$inputLine]" }
+    }
+    if (($probe::GridLabels('agy --effort h') -join ',') -cne 'high' -or $probe::GridLabels('agy --effort Host').Count -ne 0) { throw 'Enum leaked filesystem fallback' }
+    if ('Host.ps1' -notin $probe::GridLabels('git status ', $false)) { throw 'Disabling specs did not restore native paths' }
+    $cdLine = 'cd ' + (Get-Location).Drive.Name + ':'
+    $native = [Management.Automation.CommandCompletion]::CompleteInput($cdLine, $cdLine.Length, $null)
+    if (($probe::GridLabels($cdLine) -join '|') -cne ($native.CompletionMatches.ListItemText -join '|')) { throw 'Bare-drive completion changed' }
+    Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
+        [Management.Automation.CompletionResult]::new('.\from-provider','.\from-provider','ParameterValue','A literal value, not a provider entry')
+        [Management.Automation.CompletionResult]::new('.\omit','omit','ProviderContainer','A directory')
+    }
+    $labels = $probe::GridLabels('git status ')
+    if ('.\from-provider' -notin $labels -or 'omit' -in $labels) { throw 'Filter ignored native result types' }
+    'PASS contextual path visibility through real native/fast merge, existing providers, spec off and bare drive'
+} finally { Pop-Location }
+
 foreach ($line in 'dotnet bu --help', "'x'; dotnet bu --help", "'x'`ndotnet bu --help") {
     $cc = [Management.Automation.CommandCompletion]::CompleteInput($line, $line.IndexOf('bu') + 2, $null)
     if ('build' -notin $cc.CompletionMatches.CompletionText) { throw "No build result for $line" }

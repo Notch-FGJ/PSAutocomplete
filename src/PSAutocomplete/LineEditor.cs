@@ -48,10 +48,10 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         _requestDue = false;
         var q = new CompletionRequest(BaseText, BaseCursor, _revision, _selectOnArrival);
         long start = observer is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-        PathQuery? path = null;
-        var first = fast?.Complete(q, out path);
+        NativePathHint? pathHint = null;
+        var first = fast?.Complete(q, out pathHint);
         observer?.Computed(_revision, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-        if (_options.NativeCompletion) send(q with { Path = path });
+        if (_options.NativeCompletion) send(q with { PathHint = pathHint });
         _awaiting = _options.NativeCompletion;
         if (first is { Items.Count: > 0 } || !_awaiting)
             Publish(first ?? new(q.Revision, q.Text, q.Cursor, q.Cursor, 0, []), false);

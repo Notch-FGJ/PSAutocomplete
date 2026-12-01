@@ -16,6 +16,7 @@
       "name": "status",
       "description": "Show working tree status",
       "argument": "path",
+      "showPathsOnEmpty": false,
       "options": [
         { "name": "--short", "description": "Concise output" },
         { "name": "--branch", "description": "Show branch information" },

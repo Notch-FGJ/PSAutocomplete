@@ -3,13 +3,20 @@ using System.Management.Automation.Language;
 
 namespace PSAutocomplete;
 
-internal sealed record PathQuery(string Prefix, EditRange Range);
+// No hint: leave native completion alone. A recognized slot can instead request a
+// provider lookup or suppress provider rows. These instructions are mutually exclusive.
+internal record NativePathHint
+{
+    private NativePathHint() { }
+    internal sealed record Lookup(string Prefix, EditRange Range) : NativePathHint;
+    internal static readonly NativePathHint Suppress = new();
+}
 
 internal static class SpecCompletion
 {
     // Only literal command/argument context is owned by specs. PowerShell owns redirections,
     // interpolation, stop-parsing, unknown options and all execution. Parsing never invokes a command.
-    internal static PathQuery? Add(IReadOnlyDictionary<string,CliSpec> specs, CompletionRequest q, List<CompletionItem> items)
+    internal static NativePathHint? Add(IReadOnlyDictionary<string,CliSpec> specs, CompletionRequest q, List<CompletionItem> items)
     {
         if (specs.Count == 0 || q.Cursor <= 0 || q.Cursor > q.Text.Length) return null;
         var ast = Parser.ParseInput(q.Text, out var tokens, out _);
@@ -78,7 +85,8 @@ internal static class SpecCompletion
         if (pending != null)
         {
             foreach (string value in pending.Choices) Offer(value,pending.Description,CompletionResultType.ParameterValue);
-            return pending.Value == "path" ? new(prefixText,range) : null;
+            if (pending.Choices.Length != 0) return NativePathHint.Suppress; // Also when no choice matches.
+            return pending.Value == "path" ? new NativePathHint.Lookup(prefixText, range) : null;
         }
         if (!stopped)
         {
@@ -86,7 +94,9 @@ internal static class SpecCompletion
             if (prefixText.Length == 0 || prefixText.StartsWith('-'))
                 foreach (var flag in node.Options) Offer(flag.Name,flag.Description,CompletionResultType.ParameterName);
         }
-        return node.Argument == "path" && (stopped || !prefixText.StartsWith('-')) ? new(prefixText,range) : null;
+        if (node.Argument != "path" || (!stopped && prefixText.StartsWith('-'))) return null;
+        if (!node.ShowPathsOnEmpty && !stopped && !positional && raw.Length == 0) return NativePathHint.Suppress;
+        return new NativePathHint.Lookup(prefixText, range);
     }
 
     private static bool LiteralPrefix(string raw, int caret, out string prefix, out bool quoted)

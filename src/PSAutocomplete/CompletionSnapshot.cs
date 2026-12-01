@@ -59,7 +59,7 @@ internal sealed record CompletionSnapshot(long Revision, string InputText, int C
     }
 }
 
-internal readonly record struct CompletionRequest(string Text, int Cursor, long Revision, bool AllowEmpty = false, PathQuery? Path = null);
+internal readonly record struct CompletionRequest(string Text, int Cursor, long Revision, bool AllowEmpty = false, NativePathHint? PathHint = null);
 
 // Optional diagnostic observer. Visible means a selectable row was actually written to this console,
 // not merely produced; NativeReady is measured at the host publication, before the input thread wakes.

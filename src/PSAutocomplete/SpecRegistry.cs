@@ -8,6 +8,7 @@ internal class CliNode
     public required string Name { get; init; }
     public string Description { get; init; } = "";
     public string? Argument { get; init; }
+    public bool ShowPathsOnEmpty { get; init; } = true;
     public CliNode[] Subcommands { get; init; } = [];
     public CliOption[] Options { get; init; } = [];
     internal Dictionary<string, CliNode> Children { get; } = new(StringComparer.Ordinal);
@@ -77,6 +78,8 @@ internal sealed class SpecRegistry
         {
             if (--budget < 0 || depth > 8 || node == null || !Word(node.Name) || !Printable(node.Description) || node.Argument is not (null or "native" or "path") || node.Options == null || node.Subcommands == null)
                 throw new ArgumentException("Invalid command node, description, argument provider, or spec size.");
+            if (!node.ShowPathsOnEmpty && node.Argument != "path")
+                throw new ArgumentException($"showPathsOnEmpty:false requires argument:path on '{node.Name}'.");
             foreach (var f in node.Options)
             {
                 if (f?.Name is not {Length: > 1} name || !name.StartsWith('-') || !Word(name[(name.StartsWith("--", StringComparison.Ordinal) ? 2 : 1)..].TrimEnd('=')) || name.Contains("==") ||

@@ -37,6 +37,20 @@ public static class Phase3
         return timing.Sample();
     }
 
+    // Observe the final selectable grid after a real current-runspace native result, without a terminal.
+    public static string[] GridLabels(string line, bool enableSpecs = true)
+    {
+        var o = new EditorOptions { HistoryMode = HistoryMode.Disabled, SpecCompletion = enableSpecs };
+        var h = new HistoryStore(options: o);
+        var editor = new LineEditor(h, options: o, fast: new(h, o, new SpecRegistry().Snapshot(o)));
+        Type(editor, line);
+        Check(editor.AwaitingCompletion, "Probe requires nonempty input");
+        using var engine = new CompletionEngine();
+        editor.FlushRequest(engine.Request);
+        engine.RunHostLoop(s => { Check(editor.Apply(s), "Probe discarded current native result"); engine.SignalShutdown(); });
+        return editor.Menu.Completions?.Items.Select(i => i.ListItemText).ToArray() ?? [];
+    }
+
     public static string[] Replay()
     {
         string path = Path.GetTempFileName();
@@ -96,6 +110,17 @@ public static class Phase3
                 foreach (string x in new[]{"git st # note","git --% st","git --unknown st","git -- st","git st; ","git st > file", "Write-Output 'git st'", "git $unknown st"})
                     Check(Predict(x).Items.Count==0,"claimed dynamic or unrelated context: "+x);
             });
+            Run("Spec path policy follows the literal slot, including no-match enums and explicit paths", () =>
+            {
+                var f = new FastCompletion(h, o, catalog);
+                NativePathHint? Hint(string line) { f.Complete(new(line, line.Length, 1), out var hint); return hint; }
+                foreach (string line in new[]{"git status ","git status --short ","agy --effort Host","git status --porcelain=missing"})
+                    Check(Hint(line) == NativePathHint.Suppress, "Expected provider filter: " + line);
+                foreach (string line in new[]{"git add ","git status sr","git status .\\","git status -- ","git status src ","git status '","agy --add-dir "})
+                    Check(Hint(line) is NativePathHint.Lookup, "Expected path lookup: " + line);
+                foreach (string line in new[]{"cd E:","git status --unknown ","agy --model ","unknown-tool "})
+                    Check(Hint(line) is null, "Changed native-only slot: " + line);
+            });
             Run("Atomic spec overrides, safe quoted choices and current-provider path hints", () =>
             {
                 const string raw="""{"version":1,"name":"teamctl","options":[{"name":"--choice","choices":["a'b $(x)"]},{"name":"--config=","value":"path"},{"name":"--target","value":"native"}]}""";
@@ -106,7 +131,7 @@ public static class Phase3
                 Check(val.CompletionText=="'a''b $(x)'" && q.RangeOf(val)==new EditRange(17,2),"choice not quoted as literal");
                 var f=new FastCompletion(h,o,catalog); const string line="teamctl --config=.\\sr";
                 f.Complete(new(line,line.Length,1),out var hint);
-                Check(hint==new PathQuery(".\\sr",new(17,4)),"attached path provider range");
+                Check(hint==new NativePathHint.Lookup(".\\sr",new(17,4)),"attached path provider range");
                 f.Complete(new("teamctl --target d",18,2),out hint); Check(hint==null,"dynamic value mistaken for a file");
                 registry.Remove("teamctl"); Check(!registry.Snapshot(o).ContainsKey("teamctl") && catalog.ContainsKey("teamctl"),"changed an in-flight catalog");
             });
