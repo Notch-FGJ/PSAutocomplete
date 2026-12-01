@@ -17,11 +17,20 @@ internal sealed record CompletionItem(string CompletionText, string ListItemText
         TextWidth.WithoutSgr(string.IsNullOrEmpty(match.ListItemText) ? match.CompletionText : match.ListItemText),
         TextWidth.WithoutSgr(match.ToolTip ?? string.Empty), match.ResultType, range);
 
-    internal string InsertText(bool appendSeparator)
+    internal (string Text, int Caret) Insertion(bool appendSeparator)
     {
         string value = LineBuffer.NormalizeNewlines(CompletionText);
-        return appendSeparator && ResultType == CompletionResultType.ProviderContainer && !value.EndsWith('\\') &&
-            !value.EndsWith('/') && !value.EndsWith('\'') && !value.EndsWith('"') ? value + "\\" : value;
+        int end = value.Length;
+        if (!appendSeparator || ResultType != CompletionResultType.ProviderContainer || end == 0) return (value, end);
+        if (value[^1] is '\'' or '"')
+        {
+            // CompleteInput can include the invocation operator when the path is the command.
+            int open = value.StartsWith("& ", StringComparison.Ordinal) ? 2 : 0;
+            if (end <= open + 1 || value[open] != value[^1]) return (value, end);
+            end--; // Keep the command balanced; subsequent typing/completion belongs inside the quote.
+        }
+        if (value[end-1] is '\\' or '/') return (value, end);
+        return (value.Insert(end, "\\"), end + 1);
     }
 }
 
@@ -35,13 +44,13 @@ internal sealed record CompletionSnapshot(long Revision, string InputText, int C
         : this with { Items = Items.Where(i => RangeOf(i).Valid(InputText)).ToArray() };
 
     // Equal list labels can make different edits. Strip only the unchanged leading characters:
-    // the remaining splice identifies both the final text and final caret, without copying the input line.
-    internal (int, int, string) EditKey(CompletionItem item, bool appendSeparator)
+    // compare the remaining splice AND the resulting caret (which may be inside a closing quote).
+    internal (int, int, string, int) EditKey(CompletionItem item, bool appendSeparator)
     {
         var (start, length) = RangeOf(item);
-        string value = item.InsertText(appendSeparator);
+        var (value, caret) = item.Insertion(appendSeparator);
         int n = InputText.AsSpan(start, length).CommonPrefixLength(value.AsSpan());
-        return (start + n, length - n, value[n..]);
+        return (start + n, length - n, value[n..], start + caret);
     }
 
     // Caller has checked the generation. Keep the fast prefix in exactly the same slots, including
@@ -50,7 +59,7 @@ internal sealed record CompletionSnapshot(long Revision, string InputText, int C
     {
         if (Items.Count == 0) return native;
         if (native.Items.Count == 0) return this;
-        var seen = new HashSet<(int, int, string)>();
+        var seen = new HashSet<(int, int, string, int)>();
         var merged = new List<CompletionItem>(Items.Count + native.Items.Count);
         foreach (var i in Items) { seen.Add(EditKey(i, appendSeparator)); merged.Add(i); }
         foreach (var i in native.Items)

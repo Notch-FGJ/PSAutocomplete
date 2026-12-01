@@ -81,6 +81,9 @@ internal sealed class VtInputDecoder(LineEditor editor)
         {
             _sequence.Clear();
             if (editor.TryVtAltBinding(ch, out var altKey)) return editor.HandleKey(altKey, out _);
+            // Preserve explicitly bound control-letter aliases above; otherwise ESC CR is
+            // legacy Alt+Enter, not two independent events (Escape + submit).
+            if (ch is '\r' or '\t') return Send(ch, ch, alt: true);
             bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
         }
         if (_sequence.Length == 1) { _sequence.Append(ch); return false; }
@@ -122,6 +125,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
             }
             return Send(key, code == 127 ? '\b' : (char)code, shift, ctrl, alt);
         }
+        if (final == 'Z') return Send(9, '\t', shift: true, ctrl: ctrl, alt: alt); // CSI Z (BackTab)
         int vk = final switch
         {
             'A' => 38, 'B' => 40, 'C' => 39, 'D' => 37, 'H' => 36, 'F' => 35, 'M' => 13,

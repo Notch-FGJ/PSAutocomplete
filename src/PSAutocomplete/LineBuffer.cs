@@ -94,7 +94,7 @@ internal sealed class LineBuffer
         if (start == end) return false;
         ReplaceRange(start, end - start, ""); return true;
     }
-    public void ReplaceRange(int startIndex, int length, string replacement)
+    public void ReplaceRange(int startIndex, int length, string replacement, int? caret = null)
     {
         int start = Math.Clamp(startIndex, 0, Length);
         int end = start + Math.Clamp(length, 0, Length - start);
@@ -102,7 +102,7 @@ internal sealed class LineBuffer
         end = length <= 0 ? start : SplitsPair(end) ? end + 1 : end;
         _sb.Remove(start, end - start).Insert(start, replacement);
         _text = null;
-        Cursor = start + replacement.Length;
+        Cursor = BoundaryAtOrBefore(start + Math.Clamp(caret ?? replacement.Length, 0, replacement.Length));
         Anchor = null;
     }
     private bool SplitsPair(int index) => index > 0 && index < Length && char.IsSurrogatePair(_sb[index - 1], _sb[index]);

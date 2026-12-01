@@ -73,22 +73,26 @@ if ($ConsoleChild) {
         $fixture=[IO.Directory]::CreateTempSubdirectory('psac-spec-').FullName
         $src=[IO.Directory]::CreateDirectory((Join-Path $fixture src)).FullName
         $spaced=Join-Path $fixture 'two words.txt'; [IO.File]::WriteAllText($spaced, '')
+        $parent=[IO.Directory]::CreateDirectory((Join-Path $fixture 'parent folder')).FullName
+        $leaf=[IO.Directory]::CreateDirectory((Join-Path $parent 'leaf child')).FullName
         Push-Location -LiteralPath $fixture
         try {
             Set-PSAutocompleteOption @{ HistoryMode='Disabled'; InputMode='VT' }
             $global:LASTEXITCODE=47
-            foreach ($kind in 'PATH','QUOTED','DISTINCT','DYNAMIC') {
+            foreach ($kind in 'PATH','QUOTED','DISTINCT','DYNAMIC','CD_CHILD','SPEC_CHILD') {
                 [Console]::WriteLine("P3_${kind}_READY")
                 $line=PSConsoleHostReadLine
                 if ($kind -eq 'PATH' -and $line -cne 'git --cfg=.\src\') { throw "Declared path returned [$line]" }
                 if ($kind -eq 'DISTINCT' -and $line -cne 'git --dir .\src\') { throw "Provider path lost its distinct directory edit: [$line]" }
                 if ($kind -eq 'QUOTED' -and $line -cne "git --cfg='.\two words.txt'") { throw "Quoted path returned [$line]" }
                 if ($kind -eq 'DYNAMIC' -and $line -cne 'git --repo dynamic-from-session') { throw "Dynamic argument returned [$line]" }
+                if ($kind -eq 'CD_CHILD' -and $line -cne "cd '.\parent folder\leaf child\'") { throw "Native directory continuation returned [$line]" }
+                if ($kind -eq 'SPEC_CHILD' -and $line -cne "git --cfg='.\parent folder\leaf child\'") { throw "Spec directory continuation returned [$line]" }
                 if ($global:LASTEXITCODE -ne 47) { throw "Spec provider changed LASTEXITCODE" }
             }
         } finally {
             Pop-Location; Unregister-PSAutocompleteSpec git
-            [IO.File]::Delete($spaced); [IO.Directory]::Delete($src); [IO.Directory]::Delete($fixture)
+            [IO.File]::Delete($spaced); [IO.Directory]::Delete($leaf); [IO.Directory]::Delete($parent); [IO.Directory]::Delete($src); [IO.Directory]::Delete($fixture)
         }
         Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
             param($wordToComplete)

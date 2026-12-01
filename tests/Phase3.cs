@@ -90,7 +90,7 @@ public static class Phase3
             Run("Styled provider labels and tips do not leak markup into grid; exact insertion preserved", () =>
             {
                 var item = CompletionItem.FromNative(new CompletionResult("status ", "\x1b[34mstatus\x1b[0m", CompletionResultType.ParameterValue, "\u009b1mHelp\u009b0m"));
-                Check(item.ListItemText=="status" && item.ToolTip=="Help" && item.InsertText(true)=="status ","bridge display cleanup changed the edit");
+                Check(item.ListItemText=="status" && item.ToolTip=="Help" && item.Insertion(true)==("status ",7),"bridge display cleanup changed the edit");
             });
             var registry = new SpecRegistry(); var catalog = registry.Snapshot(o);
             CompletionSnapshot Predict(string line, int? cursor = null) => new FastCompletion(h, new EditorOptions { HistoryCompletion=false }, catalog)

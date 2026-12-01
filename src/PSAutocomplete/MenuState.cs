@@ -67,7 +67,7 @@ internal sealed class MenuState
         ScrollTopRow = 0;
     }
 
-    public void UpdateCompletions(CompletionSnapshot snapshot, bool autoSelectFirst = false, bool keepSelection = false)
+    public void UpdateCompletions(CompletionSnapshot snapshot, bool keepSelection = false)
     {
         Completions = snapshot;
         if (Mode == MenuMode.HistoryList)
@@ -82,8 +82,8 @@ internal sealed class MenuState
         }
 
         Mode = MenuMode.CompletionGrid;
-        if (keepSelection && !autoSelectFirst) return; // The old entries are an unchanged prefix.
-        SelectedIndex = autoSelectFirst ? 0 : -1;
+        if (keepSelection) return; // The old entries are an unchanged prefix.
+        SelectedIndex = -1;
         ScrollTopRow = 0;
     }
 
@@ -96,14 +96,20 @@ internal sealed class MenuState
         ClearSelection();
     }
 
-    public bool EnterCompletionSelection()
+    public bool PickCompletion(bool previous)
     {
-        if (Mode != MenuMode.CompletionGrid || Completions is null || Completions.Items.Count == 0)
-            return false;
+        if (Mode != MenuMode.CompletionGrid || CurrentItemCount == 0) return false;
+        if (previous) return PickPrevious();
+        SelectedIndex = ScrollTopRow = 0;
+        return true;
+    }
 
-        Mode = MenuMode.CompletionGrid;
-        SelectedIndex = 0;
-        ScrollTopRow = 0;
+    // BackTab walks display order (also in history), wrapping from the first/no selection.
+    public bool PickPrevious()
+    {
+        if (CurrentItemCount == 0) return false;
+        SelectedIndex = SelectedIndex <= 0 ? CurrentItemCount - 1 : SelectedIndex - 1;
+        EnsureSelectedVisible();
         return true;
     }
 

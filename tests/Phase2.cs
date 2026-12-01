@@ -29,9 +29,11 @@ public static class Phase2
                 var x = new LineEditor(h,options:Options("""{"EnterBehaviorWhenSelected":"ConfirmAndExecute","AutoAppendDirectorySeparator":false}"""));
                 Type(x,"a"); var q = Pending(x); var dir = new CompletionItem("abc","abc","tip",CompletionResultType.ProviderContainer);
                 x.Apply(q with {Items=[dir]}); Press(x,Down); State(x,"abc",true); Press(x,Enter); Check(x.SubmittedLine == "abc","execute/dir policy");
-                var alt = new LineEditor(h,options:Options("""{"KeyMap":{"Alt+G":"History"}}""")); var vt = new VtInputDecoder(alt);
+                var alt = new LineEditor(h,options:Options("""{"KeyMap":{"Alt+G":"History","Ctrl+Alt+M":"History"}}""")); var vt = new VtInputDecoder(alt);
                 foreach (char c in "go\x1bg") vt.Feed(Key(0,c),out _);
                 Check(alt.Menu.Mode == MenuMode.HistoryList && alt.Buffer.Text == "go", "legacy VT Alt binding was split into Esc/text");
+                foreach (char c in "\x1b\r") vt.Feed(Key(0,c),out _);
+                Check(!alt.Finished && alt.Menu.Mode != MenuMode.HistoryList, "legacy ESC CR ignored the bound Ctrl+Alt+M alias");
                 var stale = new LineEditor(h,options:options); Type(stale,"a"); stale.Apply(Pending(stale,"abc")); Type(stale,"b"); Press(stale,Tab); State(stale,"ab");
             });
             Run("Stacked sections, focus, hints, colors, glyphs, row/column caps", () =>

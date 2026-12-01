@@ -135,6 +135,9 @@ public static class Phase1B
                 Feed("!\x1b[3;5~"); State(e,"qa\nb\t\n!");
                 var newline = Editor(h, "a"); vt = new(newline); Feed("\nb\x1b[13;2uc"); State(newline, "a\nb\nc");
                 Feed("\r"); Check(newline.SubmittedLine == "a\nb\nc", "VT LF and CR were conflated");
+                var back = Editor(h, "orig"); vt = new(back); back.Apply(Pending(back,"one","two","three"));
+                Feed("\x1b[Z"); State(back,"three",true); Feed("\x1b[9;2u"); State(back,"two",true);
+                Feed("\x1b[13;5u\x1b[13;3u\x1b\r"); State(back,"two",true); // Explicit modified Enter never confirms.
                 var query = Editor(h, "hello"); vt = new(query); Feed("\x12\x1b[B"); State(query,"hello23",true);
                 Feed("\x1bQ"); State(query,"helloQ"); // two branches: standalone Escape, then a new edit
                 var delayed = Editor(h, "draft"); vt = new(delayed); Feed("\x1b");

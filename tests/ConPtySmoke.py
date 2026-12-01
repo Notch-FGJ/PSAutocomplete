@@ -85,12 +85,18 @@ def main():
         for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
                                    ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
                                    ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),
-                                   ('DYNAMIC', 'git --repo dyn', 'dynamic-from-session')]:
+                                   ('DYNAMIC', 'git --repo dyn', 'dynamic-from-session'),
+                                   ('CD_CHILD', r'cd .\par', 'parent folder'),
+                                   ('SPEC_CHILD', r'git --cfg=.\par', 'parent folder')]:
             expect(f'P3_{kind}_READY')
             expect('\x1b[?2004h')
             proc.write(query)
             expect(label)
-            if kind == 'DISTINCT':
+            if kind.endswith('_CHILD'):
+                proc.write('\t')  # Confirm the only directory; wait for a real nested candidate.
+                expect('leaf child')
+                proc.write('\x1b[B\r\r')
+            elif kind == 'DISTINCT':
                 expect('src')  # Same raw text, but only this item adds the directory separator.
                 proc.write('\x1b[B\x1b[C\r\r')
             else:

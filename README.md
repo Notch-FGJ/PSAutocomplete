@@ -50,7 +50,7 @@ ReadConsoleInputW -> 编辑 -> Spec/内存历史     等待请求，保留一个
 VT 绘制
 ```
 
-[CompletionEngine](src/PSAutocomplete/CompletionEngine.cs) 的 **Latest-Wins 只覆盖尚未开始的请求**：宿主被唤醒后留出 18 ms 合并窗口，普通编辑不会抢占正在运行的补全器。[LineEditor](src/PSAutocomplete/LineEditor.cs) 在每次编辑时立即让旧结果失效，一批按键只发送最后一次请求。等待期间可以继续显示原网格，但不能选取其中的过期候选。结束当前行时请求停止活动管道，再将 Runspace 交还给宿主。
+[CompletionEngine](src/PSAutocomplete/CompletionEngine.cs) 的 **Latest-Wins 只覆盖尚未开始的请求**：宿主被唤醒后留出 18 ms 合并窗口，普通编辑不会抢占正在运行的补全器。[LineEditor](src/PSAutocomplete/LineEditor.cs) 在每次编辑时立即让旧结果失效，一批按键只发送最后一次请求。等待期间可以继续显示原网格，但不能选取过期候选。若当前版本还没有候选，按 ↓ / Tab / Shift+Tab 只记下结果到达后的选择方向，复用同一次请求。结束当前行时请求停止活动管道，再将 Runspace 交还给宿主。
 
 ### 目录结构
 
@@ -114,7 +114,7 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | InputMode | `Win32`（默认）或 `VT`（终端括号粘贴）。 |
 | KeyMap | 快捷键 → 动作的覆盖，如 `@{'Ctrl+G'='History'; 'Ctrl+R'='Ignore'}`。不覆盖的按键保留默认行为；要移动而非增加别名，显式 Ignore 原键。支持 Enter/Tab/Escape/Backspace/Delete、方向键和 Home/End，或带 Ctrl/Alt 的字母，可加 Shift；VT 以终端实际能区分的键码为准。完整动作名见 [KeyBindings.cs](src/PSAutocomplete/KeyBindings.cs)。自定义映射时隐藏默认键位提示。 |
 | EnterBehaviorWhenSelected | `Confirm`（默认只确认）、`ConfirmAndExecute`（确认并提交）、`ExecuteHistoryOnly`（只对历史项直接执行）。默认 Tab 对应的 `Complete` 动作始终不执行。 |
-| LiveInsertOnNavigate / AutoAppendDirectorySeparator | 默认均开启；前者关闭时方向键只高亮，确认时才替换；后者控制目录补全的自动分隔符。 |
+| LiveInsertOnNavigate / AutoAppendDirectorySeparator | 默认均开启；前者关闭时方向键只高亮，确认时才替换；后者控制目录补全的自动分隔符。开启时，带引号的目录会把分隔符和光标放在闭引号内，确认后可继续补子项；文件不加分隔符。 |
 | LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。非焦点区只展示，空间不足优先保留焦点区。 |
 | MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。ShowHints / ShowTooltips 分别控制提示和详情。 |
 | Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
@@ -165,7 +165,7 @@ Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $false }
 
 | 输入方式 | 换行与粘贴 |
 | :--- | :--- |
-| 默认 Win32 | 保留真实虚拟键码和修饰键。用 `Shift+Enter` / `Ctrl+J` 换行；发给编辑器的 `Ctrl+V` 从剪贴板一次性插入，不执行。 |
+| 默认 Win32 | 保留真实虚拟键码和修饰键。默认忽略 `Alt+Enter` 和返回 CR 的 `Ctrl+Enter`，不确认或提交；`Ctrl+Enter` 返回 LF 时与 `Ctrl+J` 一样换行。用 `Shift+Enter` 也可换行；发给编辑器的 `Ctrl+V` 从剪贴板一次性插入，不执行。 |
 | `-VtInput` | 只在读行期间启用 Bracketed Paste。支持该协议的终端可用自己的粘贴快捷键，一整段（含换行）只产生一次编辑。稳定的换行键是 `Ctrl+J`（LF）。实测 Win32 按键报告经 ConPTY 转成 VT 时，`Ctrl+Enter` 也发 LF，`Shift+Enter` 发普通回车 CR（确认或提交）。若终端直接发送独立的 Shift+Enter 报告（如 CSI `13;2u`），仍会插入换行。 |
 
 **终端粘贴与编辑器读取剪贴板是两条路径。** 默认 Win32 读法下 ConPTY 会去掉括号标记，终端粘贴像连续键入：例如粘入 `Write-Output two`，按一次 Ctrl+Z 只撤回 `two`，前面的命令和空格保留。终端粘贴多行还可能等同于逐行按 Enter。发给编辑器的 Ctrl+V 和 VT 括号粘贴都有整段边界，各可一次撤回。PoC 不用输入速度猜测粘贴。VT 路径不请求 Win32 键盘报告，以免把已入队的编码串留给接下来的控制台程序。
@@ -265,6 +265,7 @@ Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Regi
 | Ctrl+R；或普通非空单行编辑时 ↑ 打开历史 | 保留查询与光标，只列结果，不选首项。显式在空行按 Ctrl+R 仍列出历史。编辑时实时重筛：删到空行自动收起；只要还有字符（含空格），即使零命中也保持面板。排序为最近优先的前缀匹配，再排子串匹配。 |
 | 历史中 ↑ / ↓ | 手动选中后才把候选预览到行内。直接 Esc / Ctrl+R 退出并恢复选择前的查询；打字则接管画面中的预览，再用新文本筛历史。左右键接管并退出历史。多行命令在列表中用 ↵ 表示换行，选中时填入原命令。 |
 | Tab / Enter | 有候选选中时只确认，不执行；没有选中项时 Enter 提交当前缓冲区。原网格的方向键预览、单候选 Tab 确认和 Esc 恢复光标不变。 |
+| Shift+Tab（VT：`CSI Z`） | 按显示顺序反向预览，不确认。未选择或已在首项时从末项开始，Esc 恢复预览前的文本和光标。 |
 | Ctrl+Backspace / Ctrl+Delete，Ctrl+Z / Ctrl+Y | 前两者按光标旁的词边界删除；后两者按编辑记录撤销/重做。连续键入的非空白字符合并为一组；终端粘贴的分组取决于上文的输入路径。纯导航不进撤销栈。确认或边编辑边接管预览是一次可撤销编辑。 |
 | Shift+Enter / Ctrl+J，Home / End | 插入换行。每个逻辑续行（包括空行）显示 ` >> ` 提示符；屏幕自动折行不重复显示。提示符不属于命令或编辑器选区。Home / End 到当前逻辑行首/尾，Ctrl+A / Ctrl+E 到整段首/尾。普通多行编辑时，上下键优先移到相邻逻辑行；从空行启动的历史回溯除外。 |
 | Shift+方向键、Shift+Home/End，Ctrl+C/X/V | 扩展选区；有选区时复制/剪切，无选区时 Ctrl+C 仍取消整条命令。粘贴替换选区，保留换行和 Tab，过滤其余控制字符。剪贴板被占用而无法复制时不剪掉选区。 |

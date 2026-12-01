@@ -13,9 +13,9 @@ public static class Phase1A
         if (!ok) throw new InvalidOperationException(message);
     }
 
-    internal static KeyEventRecord Key(int vk, char ch = '\0', bool ctrl = false, bool down = true, ushort repeat = 1, bool shift = false) =>
+    internal static KeyEventRecord Key(int vk, char ch = '\0', bool ctrl = false, bool down = true, ushort repeat = 1, bool shift = false, bool alt = false) =>
         new() { bKeyDown = down ? 1 : 0, wVirtualKeyCode = (ushort)vk, UnicodeChar = ch,
-                dwControlKeyState = (ctrl ? ConsoleModeScope.LeftCtrlPressed : 0) | (shift ? ConsoleModeScope.ShiftPressed : 0), wRepeatCount = repeat };
+                dwControlKeyState = (ctrl ? ConsoleModeScope.LeftCtrlPressed : 0) | (shift ? ConsoleModeScope.ShiftPressed : 0) | (alt ? ConsoleModeScope.LeftAltPressed : 0), wRepeatCount = repeat };
     internal static void Press(LineEditor e, int vk, bool ctrl = false, bool shift = false) => e.HandleKey(Key(vk, ctrl: ctrl, shift: shift), out _);
     internal static void Type(LineEditor e, string text)
     {
@@ -58,6 +58,37 @@ public static class Phase1A
                 Press(e, Esc); State(e, "Get-Chi"); Press(e, Tab); State(e, "Get-ChildItem");
                 Press(e, Enter); Check(e.SubmittedLine == "Get-ChildItem", "single visible Tab didn't commit");
             });
+            Run("Navigation after dispatch reuses a pending native request, edits and dismissal still supersede it", () =>
+            {
+                foreach (var (vk, reverse) in new[]{(Down,false),(Tab,false),(Tab,true)})
+                {
+                    var e = Editor(h,"rg --"); var sent = Pending(e,"first","last");
+                    for (int i=0; i<3; i++) { Press(e,vk,shift:reverse); e.FlushRequest(_=>throw new Exception("navigation reissued request")); }
+                    Check(e.Apply(sent),"rejected same-revision result"); State(e,reverse ? "last" : "first",true);
+                    Press(e,Esc); State(e,"rg --");
+                }
+                var x = Editor(h,"old"); var stale = Pending(x,"old!"); x.Apply(stale); Type(x,"x");
+                var inflight = Pending(x,"fresh"); Press(x,Tab); x.FlushRequest(_=>throw new Exception("stale grid reissued request"));
+                Check(!x.Apply(stale),"applied stale grid"); Type(x,"y"); Check(!x.Apply(inflight),"accepted after edit");
+                var fresh = Pending(x,"new"); Press(x,Down); Press(x,Esc); Check(!x.Apply(fresh),"dismissed result reopened");
+                x = Editor(h," "); x.FlushRequest(_=>throw new Exception("automatic blank lookup")); Press(x,Tab);
+                bool explicitLookup=false; x.FlushRequest(q=>explicitLookup=q.AllowEmpty); Check(explicitLookup,"lost explicit whitespace Tab");
+            });
+            Run("Modified keys cannot submit or confirm; BackTab cycles without changing the draft", () =>
+            {
+                var e = Editor(h,"two words");
+                e.HandleKey(Key(Enter,'\r',ctrl:true),out _); e.HandleKey(Key(Enter,'\r',alt:true),out _);
+                State(e,"two words");
+                e.HandleKey(Key(Enter,'\n',ctrl:true),out _); State(e,"two words\n");
+                var opts = new EditorOptions { EnterBehaviorWhenSelected=EnterBehavior.ConfirmAndExecute };
+                e=new(h,options:opts); Type(e,"x"); e.Apply(Pending(e,"a","b","c")); Press(e,Down); State(e,"a",true);
+                e.HandleKey(Key(Enter,'\r',alt:true),out _); e.HandleKey(Key(Enter,'\r',ctrl:true),out _);
+                e.HandleKey(Key(Tab,'\t',ctrl:true),out _); State(e,"a",true);
+                Press(e,Tab,shift:true); State(e,"c",true); Press(e,Tab,shift:true); State(e,"b",true); Press(e,Esc); State(e,"x");
+                opts = new EditorOptions { KeyMap=new(){["Ctrl+Enter"]="AcceptLine",["Ctrl+J"]="Ignore"} }; opts.Validate();
+                e=new(h,options:opts); Type(e,"bound"); e.HandleKey(Key(Enter,'\n',ctrl:true),out _);
+                Check(e.SubmittedLine=="bound","explicit physical chord did not win");
+            });
             Run("Middle-of-line replacement, cursor-only invalidation, exact Esc", () =>
             {
                 var e = Editor(h, "ab tail"); var old = Pending(e, "other"); e.Apply(old);
@@ -88,6 +119,28 @@ public static class Phase1A
                 var dir = new CompletionItem("foo", "foo", "foo", CompletionResultType.ProviderContainer);
                 e.Apply(q with { ReplacementIndex = 3, ReplacementLength = 1, Items = [dir] });
                 Press(e, Tab); State(e, @"cd foo\"); Check(Pending(e).InputText == @"cd foo\", "children not requested");
+            });
+            Run("Quoted directory edits preserve the closing quote, suffix, caret and distinct edits", () =>
+            {
+                foreach (char quote in new[]{'\'','"'})
+                {
+                    string path = $"{quote}.\\two words{quote}", withSep = path.Insert(path.Length-1,"\\");
+                    var dir = new CompletionItem(path,"dir","",CompletionResultType.ProviderContainer);
+                    Check(dir.Insertion(false)==(path,path.Length),"disabled separator moved caret");
+                    Check((dir with {CompletionText="& "+path}).Insertion(true)==("& "+withSep,2+withSep.Length-1),"command-position path lost invocation operator or caret");
+                    foreach (char sep in new[]{'\\','/'}) {
+                        string ready = path.Insert(path.Length-1,sep.ToString());
+                        Check((dir with {CompletionText=ready}).Insertion(true)==(ready,ready.Length-1),"doubled quoted separator");
+                    }
+                    var literal = dir with {CompletionText=withSep, ResultType=CompletionResultType.ParameterValue};
+                    var e=Editor(h,"cd f tail"); Press(e,36); for(int i=0;i<4;i++) Press(e,Right);
+                    var q=Pending(e) with {ReplacementIndex=3,ReplacementLength=1,Items=[dir]};
+                    Check(q.Append(q with {Items=[literal]},true).Items.Count==2,"same text, distinct caret collapsed");
+                    e.Apply(q); Press(e,Down); State(e,"cd "+withSep+" tail",true,3+withSep.Length-1);
+                    Press(e,Esc); State(e,"cd f tail",cursor:4); Press(e,Tab);
+                    var child=Pending(e); Check(child.InputText=="cd "+withSep+" tail" && child.Cursor==3+withSep.Length-1,"children queried outside quote");
+                    Type(e,"x"); State(e,"cd "+withSep.Insert(withSep.Length-1,"x")+" tail",cursor:3+withSep.Length);
+                }
             });
             Run("History switch/undo/confirm and left-arrow takeover", () =>
             {

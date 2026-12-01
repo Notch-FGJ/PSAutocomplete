@@ -10,7 +10,7 @@ internal sealed class KeyBindings
         ["Left"] = 37, ["Up"] = 38, ["Right"] = 39, ["Down"] = 40, ["Home"] = 36, ["End"] = 35
     };
     private static readonly Dictionary<string, (int Vk, uint Mod)> Actions = new(StringComparer.OrdinalIgnoreCase) {
-        ["Ignore"]=(0,0), ["AcceptLine"]=(13,0), ["Complete"]=(9,0), ["Escape"]=(27,0),
+        ["Ignore"]=(0,0), ["AcceptLine"]=(13,0), ["Complete"]=(9,0), ["PreviousCompletion"]=(9,S), ["Escape"]=(27,0),
         ["History"]=('R',C), ["Up"]=(38,0), ["Down"]=(40,0), ["Left"]=(37,0), ["Right"]=(39,0),
         ["SelectLeft"]=(37,S), ["SelectRight"]=(39,S), ["SelectUp"]=(38,S), ["SelectDown"]=(40,S),
         ["WordLeft"]=(37,C), ["WordRight"]=(39,C), ["SelectWordLeft"]=(37,C|S), ["SelectWordRight"]=(39,C|S),
@@ -63,9 +63,12 @@ internal sealed class KeyBindings
         if (!HasCustom) return key;
         int vk = key.wVirtualKeyCode;
         uint mods = (key.Ctrl ? C : 0) | (key.Alt ? A : 0) | (key.Shift ? S : 0);
-        if (key.Ctrl && !key.Alt && key.UnicodeChar is >= '\x01' and <= '\x1a' && (vk == 0 || key.UnicodeChar == '\n'))
-            vk = '@' + key.UnicodeChar;
-        if (!_map.TryGetValue((vk, mods), out var action)) return key;
+        if (!_map.TryGetValue((vk, mods), out var action))
+        {
+            // A physical chord wins over its control-character alias; anonymous VT LF is Ctrl+J.
+            if (!key.Ctrl || key.Alt || key.UnicodeChar is < '\x01' or > '\x1a' || (vk != 0 && key.UnicodeChar != '\n') ||
+                !_map.TryGetValue(('@' + key.UnicodeChar, mods), out action)) return key;
+        }
         key.wVirtualKeyCode = (ushort)action.Vk; key.UnicodeChar = '\0'; key.dwControlKeyState = action.Mod;
         return key;
     }

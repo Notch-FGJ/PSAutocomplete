@@ -22,13 +22,15 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private IReadOnlyList<string>? _recall;
     private int _recallIndex;
     private int? _goalColumn;
-    private bool _requestDue, _awaiting, _selectOnArrival;
+    private enum Pick { None, First, Last }
+    private bool _requestDue, _awaiting;
+    private Pick _pickOnArrival;
     private char _packetDown, _highSurrogate;
 
     private string BaseText => _origin?.Text ?? Buffer.Text;
     private int BaseCursor => _origin?.Cursor ?? Buffer.Cursor;
 
-    private void Invalidate(bool request, bool select = false)
+    private void Invalidate(bool request)
     {
         _revision++;
         if (request) observer?.Edited(_revision, Buffer.Text, Buffer.Cursor);
@@ -38,7 +40,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         // CurrentGrid checks its original revision before any selection.
         if (_awaiting && Menu.Mode == MenuMode.CompletionGrid) Menu.ClearSelection();
         else Menu.Hide();
-        _selectOnArrival = select && _awaiting;
+        _pickOnArrival = Pick.None;
     }
 
     // Invalidate at each edit, but send only the final request for the OS input batch.
@@ -46,13 +48,13 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     {
         if (!_requestDue || Finished) return;
         _requestDue = false;
-        var q = new CompletionRequest(BaseText, BaseCursor, _revision, _selectOnArrival);
+        var q = new CompletionRequest(BaseText, BaseCursor, _revision, _pickOnArrival != Pick.None);
         long start = observer is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         NativePathHint? pathHint = null;
         var first = fast?.Complete(q, out pathHint);
         observer?.Computed(_revision, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-        if (_options.NativeCompletion) send(q with { PathHint = pathHint });
-        _awaiting = _options.NativeCompletion;
+        _awaiting = _options.NativeCompletion && (q.AllowEmpty || !string.IsNullOrWhiteSpace(q.Text));
+        if (_awaiting) send(q with { PathHint = pathHint });
         if (first is { Items.Count: > 0 } || !_awaiting)
             Publish(first ?? new(q.Revision, q.Text, q.Cursor, q.Cursor, 0, []), false);
     }
@@ -70,10 +72,10 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
 
     private void Publish(CompletionSnapshot snap, bool keepSelection)
     {
-        bool select = _selectOnArrival && Menu.Mode != MenuMode.HistoryList;
-        _selectOnArrival = false;
-        Menu.UpdateCompletions(snap, select, keepSelection);
-        if (select && Menu.HasSelection) Preview();
+        var pick = _pickOnArrival;
+        _pickOnArrival = Pick.None;
+        Menu.UpdateCompletions(snap, keepSelection);
+        if (pick != Pick.None && CurrentGrid && Menu.PickCompletion(pick == Pick.Last)) Preview();
     }
 
     internal void GridWritten()
@@ -97,7 +99,8 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         {
             var range = snap.RangeOf(item);
             Buffer.Restore(_origin.Value);
-            Buffer.ReplaceRange(range.Start, range.Length, item.InsertText(_options.AutoAppendDirectorySeparator));
+            var (text, caret) = item.Insertion(_options.AutoAppendDirectorySeparator);
+            Buffer.ReplaceRange(range.Start, range.Length, text, caret);
         }
     }
 
@@ -123,7 +126,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private void ToggleHistory()
     {
         UndoPreview();
-        _selectOnArrival = false;
+        _pickOnArrival = Pick.None;
         if (Menu.Mode == MenuMode.HistoryList)
         {
             if (!Menu.RestoreCompletionPreview(_revision, Buffer.Text, Buffer.Cursor) && !_awaiting)
@@ -162,21 +165,29 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (Buffer.Length == 0) { Invalidate(request: false); return; }
         if (Menu.Mode != MenuMode.HistoryList) { Invalidate(request: true); return; }
         _revision++;
-        _requestDue = _awaiting = _selectOnArrival = false;
+        _requestDue = _awaiting = false;
+        _pickOnArrival = Pick.None;
         Menu.ForgetCompletions();
         Menu.ShowHistory(history.Search(Buffer.Text));
     }
 
-    private void SelectFirst(bool tab)
+    private void SelectCompletion(bool previous = false, bool confirmSingle = false)
     {
-        if (CurrentGrid && Menu.EnterCompletionSelection())
+        if (Menu.Mode == MenuMode.HistoryList && previous)
+        {
+            if (Menu.PickPrevious()) Preview();
+        }
+        else if (CurrentGrid && Menu.PickCompletion(previous))
         {
             Preview();
-            if (tab && Menu.CurrentItemCount == 1)
-                Confirm();
+            if (confirmSingle && Menu.CurrentItemCount == 1) Confirm();
         }
         else if (Buffer.Length > 0)
-            Invalidate(request: true, select: true);
+        {
+            // Navigation is intent, not an edit. Reuse this revision's unsent OR in-flight request.
+            if (!_awaiting) Invalidate(request: true);
+            _pickOnArrival = previous ? Pick.Last : Pick.First;
+        }
     }
 
     private void Change(Func<bool> change, bool typing = false)
@@ -283,6 +294,10 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         key = _options.Bindings.Resolve(key);
         ushort vk = key.wVirtualKeyCode;
         bool ctrl = key.Ctrl && !key.Alt, shift = key.Shift;
+        // Resolve explicit KeyMap bindings first. Unbound modifiers must not fall through
+        // to submit/confirm/navigation. Ctrl+Enter reported as LF is the Ctrl+J newline alias.
+        if ((vk == 0x0D && (key.Alt || (ctrl && (shift || key.UnicodeChar != '\n')))) ||
+            (vk == 0x09 && (key.Ctrl || key.Alt))) return;
         if (vk is not (0x26 or 0x28)) _goalColumn = null;
         if (char.IsControl(key.UnicodeChar) || key.Ctrl || key.Alt)
         {
@@ -329,12 +344,13 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
             case 0x0D: // Enter
                 if (Menu.HasSelection) Confirm(enter: true); else SubmittedLine = Buffer.Text;
                 break;
-            case 0x09: // Tab
-                if (Menu.HasSelection) Confirm();
+            case 0x09: // BackTab previews the preceding item, never confirms.
+                if (shift) SelectCompletion(previous: true);
+                else if (Menu.HasSelection) Confirm();
                 else
                 {
                     if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
-                    SelectFirst(tab: true);
+                    SelectCompletion(confirmSingle: true);
                 }
                 break;
             case 0x1B: // Escape
@@ -357,7 +373,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                     else if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
                     else UndoPreview();
                 }
-                else if (up) ToggleHistory(); else SelectFirst(tab: false);
+                else if (up) ToggleHistory(); else SelectCompletion();
                 break;
             case 0x25: // Left
             case 0x27: // Right
