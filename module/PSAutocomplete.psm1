@@ -17,7 +17,10 @@ if (-not $existingType) {
         } finally { $pe.Dispose() }
     } finally { $stream.Dispose() }
 }
-$script:session = [PSAutocomplete.EditorSession]::new()
+$script:fallback = { param($wordToComplete,$commandAst,$cursorPosition)
+    $script:session.Adapters.Complete($wordToComplete,$commandAst,$cursorPosition,$ExecutionContext)
+}
+$script:session = [PSAutocomplete.EditorSession]::new($PSScriptRoot,$ExecutionContext,$script:fallback)
 $script:hook = { [System.Diagnostics.DebuggerHidden()] param() $script:session.ReadLine() }
 $script:previous = $null
 $script:enabled = $false
@@ -36,13 +39,16 @@ function Enable-PSAutocomplete {
     }
     # FunctionInfo is mutable in place: snapshot the bound ScriptBlock before Set-Item.
     $saved = if ($null -ne $previous) { $previous.ScriptBlock }
-    Set-Item -LiteralPath Function:global:PSConsoleHostReadLine -Value $script:hook
+    $script:session.SetReaderEnabled($true)
+    try { Set-Item -LiteralPath Function:global:PSConsoleHostReadLine -Value $script:hook }
+    catch { $script:session.SetReaderEnabled($false); throw }
     $script:previous = $saved
     $script:enabled = $true
 }
 function Disable-PSAutocomplete {
     [CmdletBinding()] param()
     if (-not $script:enabled) { return }
+    $script:session.SetReaderEnabled($false)
     # Never overwrite a replacement installed after this module acquired the hook.
     if (Test-OwnReader) {
         if ($null -ne $script:previous) {
@@ -78,6 +84,11 @@ function Set-PSAutocompleteOption {
     $script:session.Configure((ConvertTo-Json -InputObject $Option -Depth 12 -Compress -WarningAction Stop))
 }
 
+function Get-PSAutocompleteNativeAdapter {
+    [CmdletBinding()] param()
+    $script:session.Adapters.List()
+}
+
 function Register-PSAutocompleteSpec {
     [CmdletBinding(DefaultParameterSetName='File')]
     param(
@@ -101,6 +112,6 @@ function Unregister-PSAutocompleteSpec {
     $script:session.UnregisterSpec($Name)
 }
 
-$ExecutionContext.SessionState.Module.OnRemove = { Disable-PSAutocomplete }
-Export-ModuleMember -Function Enable-PSAutocomplete,Disable-PSAutocomplete,Get-PSAutocompleteOption,Set-PSAutocompleteOption,Register-PSAutocompleteSpec,Get-PSAutocompleteSpec,Unregister-PSAutocompleteSpec
+$ExecutionContext.SessionState.Module.OnRemove = { try { Disable-PSAutocomplete } finally { $script:session.Adapters.Dispose() } }
+Export-ModuleMember -Function Enable-PSAutocomplete,Disable-PSAutocomplete,Get-PSAutocompleteOption,Set-PSAutocompleteOption,Register-PSAutocompleteSpec,Get-PSAutocompleteSpec,Unregister-PSAutocompleteSpec,Get-PSAutocompleteNativeAdapter
 Enable-PSAutocomplete

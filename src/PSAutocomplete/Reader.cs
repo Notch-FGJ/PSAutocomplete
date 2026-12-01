@@ -17,11 +17,11 @@ public static class Reader
     }
 
     internal static string ReadInteractiveLine(HistoryStore history, bool vtInput = false, ITextClipboard? clipboard = null, EditorOptions? options = null,
-                                               ICompletionObserver? observer = null, IReadOnlyDictionary<string,CliSpec>? specs = null)
+                                               ICompletionObserver? observer = null, IReadOnlyDictionary<string,CliSpec>? specs = null, NativeAdapterSession? adapters = null)
     {
         options ??= new();
         using var console = new ConsoleModeScope(vtInput);
-        using var engine = new CompletionEngine(options.AutoAppendDirectorySeparator);
+        using var engine = new CompletionEngine(options.AutoAppendDirectorySeparator, adapters);
         using var wake = new AutoResetEvent(false);
         var renderer = new TerminalRenderer(options, history);
         renderer.CaptureOrigin();

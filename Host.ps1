@@ -3,7 +3,7 @@
 param([switch]$VtInput)
 $ErrorActionPreference = 'Stop'
 
-# Ensure UTF-8 I/O so native CLI completion generators (e.g. fd) and Unicode UI glyphs never garble under -NoProfile.
+# UTF-8 I/O for the isolated demo shell. Production import leaves console encodings alone.
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = $utf8NoBom
 [Console]::OutputEncoding = $utf8NoBom
@@ -14,41 +14,8 @@ if (-not (Test-Path -LiteralPath $manifest)) { throw "Module not built: $manifes
 Import-Module $manifest
 if ($VtInput) { Set-PSAutocompleteOption @{ InputMode = 'VT' } }
 
-# Register native argument completers for the experimental CLI set so
-# CommandCompletion.CompleteInput picks them up automatically.
-$nativeGenerators = @(
-    @{ Cmd = 'uv'; Args = @('generate-shell-completion', 'powershell') },
-    @{ Cmd = 'rg'; Args = @('--generate', 'complete-powershell') },
-    @{ Cmd = 'fd'; Args = @('--gen-completions', 'powershell') }
-)
-
-$loadedCompleters = [System.Collections.Generic.List[string]]::new()
-foreach ($item in $nativeGenerators) {
-    if (Get-Command $item.Cmd -ErrorAction SilentlyContinue) {
-        try {
-            $scriptText = (& $item.Cmd @($item.Args) 2>$null) -join "`n"
-            if (-not [string]::IsNullOrWhiteSpace($scriptText)) {
-                Invoke-Expression $scriptText
-                $loadedCompleters.Add($item.Cmd)
-            }
-        }
-        catch {
-            Write-Warning "Failed to register completer for $($item.Cmd): $($_.Exception.Message)"
-        }
-    }
-}
-
-if (Get-Command dotnet -ErrorAction SilentlyContinue) {
-    Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock {
-        param($wordToComplete, $commandAst, $cursorPosition)
-        $position = [Math]::Max(0, $cursorPosition - $commandAst.Extent.StartOffset)
-        $text = $commandAst.Extent.Text.PadRight($position)
-        dotnet complete --position $position $text 2>$null | ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
-        }
-    }
-    $loadedCompleters.Add('dotnet')
-}
+# The isolated demo opts in. Production imports never claim the fallback by default.
+Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $true }
 
 # Distinctive minimal Catppuccin Mocha prompt so the POC shell is easy to tell apart.
 function global:prompt {
@@ -58,6 +25,5 @@ function global:prompt {
     "`e[38;2;203;166;247m[POC]`e[0m `e[38;2;137;180;250m$leaf`e[0m `e[38;2;148;226;213m❯`e[0m "
 }
 
-$extra = if ($loadedCompleters.Count -gt 0) { $loadedCompleters -join ', ' } else { 'none' }
-Write-Host "`e[38;2;180;190;254mPSAutocomplete POC ready`e[0m `e[38;2;166;173;200m(native engine + $extra)`e[0m"
+Write-Host "`e[38;2;180;190;254mPSAutocomplete POC ready`e[0m `e[38;2;166;173;200m(native engine + lazy CLI adapters)`e[0m"
 Write-Host "`e[38;2;108;112;134mKeys: type for live grid · ↓/Tab select & live-fill · ↑ recall on empty · Ctrl+R search · Tab/Enter confirm · Esc undo · exit to quit`e[0m"

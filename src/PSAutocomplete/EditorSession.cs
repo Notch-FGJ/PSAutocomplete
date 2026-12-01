@@ -1,3 +1,4 @@
+using System.Management.Automation;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -7,6 +8,15 @@ namespace PSAutocomplete;
 // One instance per module session, not per process. Configuration is a validated snapshot per prompt.
 public sealed class EditorSession
 {
+    public EditorSession() { }
+    public EditorSession(string directory, EngineIntrinsics host, ScriptBlock fallback) => Adapters = new(directory, host, fallback);
+    public NativeAdapterSession? Adapters { get; }
+    private bool _readerEnabled;
+    public void SetReaderEnabled(bool enabled)
+    {
+        Adapters?.SetEnabled(enabled && _options.AutoLoadNativeCompleters && _options.NativeCompletion);
+        _readerEnabled = enabled;
+    }
     private EditorOptions _options = new();
     private HistoryStore? _history;
     private readonly SpecRegistry _specs = new();
@@ -36,6 +46,7 @@ public sealed class EditorSession
     public void Reset() => Apply(new());
     private void Apply(EditorOptions next)
     {
+        Adapters?.SetEnabled(_readerEnabled && next.AutoLoadNativeCompleters && next.NativeCompletion);
         if (!string.Equals(_options.HistoryPath, next.HistoryPath, StringComparison.OrdinalIgnoreCase)) _history = null;
         else _history?.SetPolicy(next);
         _options = next;
@@ -44,7 +55,7 @@ public sealed class EditorSession
     {
         if (Console.IsInputRedirected || Console.IsOutputRedirected) return Console.ReadLine() ?? "";
         return Reader.ReadInteractiveLine(_history ??= new HistoryStore(_options.HistoryPath, _options),
-            _options.InputMode == InputMode.VT, options: _options, specs: _specs.Snapshot(_options));
+            _options.InputMode == InputMode.VT, options: _options, specs: _specs.Snapshot(_options), adapters: Adapters);
     }
     internal EditorOptions Options => _options;
 }
@@ -68,6 +79,7 @@ internal sealed class EditorOptions
     public string[] BuiltInSpecs { get; set; } = ["git", "agy"];
     public bool HistoryCompletion { get; set; } = true;
     public bool NativeCompletion { get; set; } = true;
+    public bool AutoLoadNativeCompleters { get; set; }
     public InputMode InputMode { get; set; }
     public EnterBehavior EnterBehaviorWhenSelected { get; set; }
     public bool LiveInsertOnNavigate { get; set; } = true;

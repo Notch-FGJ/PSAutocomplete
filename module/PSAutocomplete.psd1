@@ -7,7 +7,7 @@
     PowerShellVersion = '7.6'
     CompatiblePSEditions = @('Core')
     FunctionsToExport = @('Enable-PSAutocomplete','Disable-PSAutocomplete','Get-PSAutocompleteOption','Set-PSAutocompleteOption',
-                          'Register-PSAutocompleteSpec','Get-PSAutocompleteSpec','Unregister-PSAutocompleteSpec')
+                          'Register-PSAutocompleteSpec','Get-PSAutocompleteSpec','Unregister-PSAutocompleteSpec','Get-PSAutocompleteNativeAdapter')
     CmdletsToExport = @()
     AliasesToExport = @()
     VariablesToExport = @()

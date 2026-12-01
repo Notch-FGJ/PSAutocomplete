@@ -17,7 +17,7 @@
   <!-- The build output is a standalone, name-importable PowerShell module. -->
   <Target Name="PackageModule" AfterTargets="Build">
     <ItemGroup>
-      <ModuleFiles Include="$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psd1;$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psm1;$(TargetPath)" />
+      <ModuleFiles Include="$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psd1;$(MSBuildProjectDirectory)/../../module/PSAutocomplete.psm1;$(MSBuildProjectDirectory)/../../module/NativeAdapters.json;$(MSBuildProjectDirectory)/../../module/NativeAdapterWorker.ps1;$(TargetPath)" />
     </ItemGroup>
     <Copy SourceFiles="@(ModuleFiles)" DestinationFolder="$(MSBuildProjectDirectory)/../../bin/$(Configuration)/PSAutocomplete" SkipUnchangedFiles="true" />
   </Target>

@@ -41,7 +41,7 @@
 
 ```text
 通常使用: Import-Module PSAutocomplete -> PSConsoleHostReadLine -> EditorSession -> Reader
-独立演示: Start-Poc.ps1 -> pwsh -NoProfile -> Host.ps1 -> 同一模块 (+ 演示提示符和补全器)
+独立演示: Start-Poc.ps1 -> pwsh -NoProfile -> Host.ps1 -> 同一模块 (+ 演示提示符，开启 CLI 按需加载)
 
 输入 / 绘制线程                               宿主线程 (当前 Runspace)
 ReadConsoleInputW -> 编辑 -> Spec/内存历史     等待请求，保留一个待处理槽位
@@ -58,7 +58,7 @@ VT 绘制
 PSAutocomplete/
 ├── Start-Poc.ps1                  # 检测变更 -> dotnet build -> 启动独立 pwsh (-NoProfile)
 ├── Host.ps1                       # 只在独立演示中设置 UTF-8、提示符和实验 CLI 补全
-├── module/                        # 模块清单和读行接管/恢复入口
+├── module/                        # 模块入口、NativeAdapters.json 适配清单、NativeAdapterWorker.ps1
 ├── examples/compact.psd1          # 可直接加载的会话配置
 └── src/PSAutocomplete/
     ├── PSAutocomplete.csproj      # net10.0 类库，PowerShellStandard.Library 仅供编译期引用
@@ -89,7 +89,7 @@ PSAutocomplete/
 
 ### 在当前会话使用
 
-在仓库根目录运行。构建产物位于 `bin/Release/PSAutocomplete/`，目录内的清单、脚本模块和引擎 DLL 可以整体移动；不需要安装到全局模块目录。
+在仓库根目录运行。构建产物位于 `bin/Release/PSAutocomplete/`，请整体移动该目录（含清单、脚本、适配表和引擎 DLL）；不需要安装到全局模块目录。
 
 ```powershell
 dotnet build ./src/PSAutocomplete/PSAutocomplete.csproj -c Release
@@ -103,7 +103,7 @@ Enable-PSAutocomplete                                         # 重新启用，�
 Remove-Module PSAutocomplete                                  # 已启用时也会恢复
 ```
 
-若父目录已位于 `$env:PSModulePath`，可直接 `Import-Module PSAutocomplete`。原来使用 PSReadLine 或自定义读行函数都会恢复；原来无函数则恢复为空。如果其他模块后来接管，停用不会覆盖它。设置仅作用于当前模块实例，从下一次读行生效，不写 profile。文件路径由调用者显式指定；用 PSD1 时只读取数据文件，不执行脚本。重编引擎后用新的 pwsh 会话加载；`Import-Module -Force` 不会热替换不同的 CLR 程序集。
+若父目录已位于 `$env:PSModulePath`，可直接 `Import-Module PSAutocomplete`。原来使用 PSReadLine 或自定义读行函数都会恢复；原来无函数则恢复为空。如果其他模块后来接管，停用不会覆盖它。设置仅作用于当前模块实例，不写 profile。编辑选项从下一次读行生效；原生兜底的启停立即生效。文件路径由调用者显式指定；用 PSD1 时只读取数据文件，不执行脚本。重编引擎后用新的 pwsh 会话加载；`Import-Module -Force` 不会热替换不同的 CLR 程序集。
 
 ### 配置契约
 
@@ -119,12 +119,41 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。ShowHints / ShowTooltips 分别控制提示和详情。 |
 | Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
 | SpecCompletion / HistoryCompletion / NativeCompletion | 三个补全源开关，默认全开。HistoryCompletion 仅控制普通补全网格的历史快候选，不改变 Ctrl+R、↑ 回溯或历史保存。关闭 NativeCompletion 同时关闭宿主路径 / 动态补全。 |
+| AutoLoadNativeCompleters | 正式模块默认 `false`；设为 `true` 时，在 NativeCompletion 打开的情况下使用下方的会话级按需清单。独立演示默认开启。 |
 | BuiltInSpecs | 默认 `@('git','agy')`；可传子集或 `@()`，不影响已注册的自定义 Spec。见第 3.3 节。 |
 | HistoryMode / HistoryPath | `File`（默认）、`MemoryOnly`、`Disabled`。File 使用专用 JSONL；自定义路径必须为绝对 `.jsonl` 路径。模式/路径切换隔离历史，不把内存会话的条目抄回磁盘。 |
 | SkipCommands / MemoryOnlyCommands | 不区分大小写的非回溯正则数组，对完整命令匹配。前者既不记忆也不落盘；后者仅入本会话内存。跳过优先，匹配超时跳过。默认均为空，未内置敏感命令识别。 |
 | MaxHistory / HistoryDuplicates / HistoryMatch | 内存最多 1–100000 条（默认 5000，不截断磁盘文件）。去重 `Consecutive`（默认，合并相邻记录，回溯去重）、`All`（同条目移到最新）、`None`。匹配 `PrefixAndSubstring`（默认）、`Prefix`、`Fuzzy`（前缀优先，再子串、再有序子序列）。 |
 
 > 默认历史文件是 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改 PSReadLine 日常历史。每条命令以一个 JSON 字符串保存，保留换行和空白。过滤和容量配置不重写或清理既有磁盘记录。
+
+### 可选：按需加载官方 CLI 补全
+
+正式模块默认只复用已有补全器。要为**当前会话**补上常用 CLI：
+
+```powershell
+Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $true }
+Get-PSAutocompleteNativeAdapter | Format-Table Name, Kind, State, Generator
+# 首次在提示符输入 gh rep，已有 GitHub CLI 时应出现 repo；查看具体来源和状态：
+Get-PSAutocompleteNativeAdapter | Where-Object Name -eq gh | Format-List
+Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $false }
+```
+
+[项目维护的清单](module/NativeAdapters.json)逐项给出生成参数和上游来源。它描述的是“如何向已安装版本索取补全”，不是另一套 CLI 参数表：
+
+| 类别 | 命令 |
+| :--- | :--- |
+| 开发、构建与包管理 | `uv`、`ruff`、`ty`、`pixi`、`air`（Posit）、`dotnet`、`winget`、`rustup`、`deno`、`just`、`task`（Go Task）、`mise` |
+| 容器与 Kubernetes | `docker`、`podman`、`kubectl`、`helm`、`minikube`、`kind`、`k3d`、`k9s`、`flux`、`argocd` |
+| 托管、发布与站点 | `gh`、`glab`、`goreleaser`、`nfpm`、`hugo` |
+| 终端、文件与配置 | `rg`、`fd`、`bat`、`starship`、`rclone`、`restic`、`chezmoi`、`yq`（Mike Farah）、`op`（1Password） |
+
+- **何时加载**：开启或列清单均不扫描 PATH、不运行 CLI。只有在文件系统位置为清单中的裸命令或 `name.exe` 补参数时，才按宿主命令优先级解析。已有专属补全器始终优先，哪怕返回零项。只会运行解析出的同名 `.exe`。别名、函数、脚本包装器、显式路径、复杂表达式和未知 CLI 保持 PowerShell 原行为。
+- **候选从哪里来**：例如 [gh](https://cli.github.com/manual/gh_completion) 生成参数为 `completion -s powershell`，[kubectl](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_completion/) 为 `completion powershell`，[Ruff](https://docs.astral.sh/ruff/configuration/) 为 `generate-shell-completion powershell`。普通生成脚本只在私有 `pwsh -NoProfile` 子进程内按需加载并复用。Cobra 类先核对生成器，再用同一 CLI 的 `__complete` 参数协议索取动态值，不把编辑中的文本当作脚本执行。[dotnet](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-complete) 和 [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/tab-completion) 走官方 `complete` 查询，并传命令内的光标位置。
+- **所有权与恢复**：这是会话级 [`-NativeFallback`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/register-argumentcompleter#-nativefallback)，不是为清单里的每个名字预注册。若该位置已有所有者，启用会报错，原配置不变；若后来被接管，停用或卸载不会覆盖对方。关闭 `NativeCompletion` 也会释放本模块的兜底和子进程。只应启用自己信任的 PATH 上的 CLI；动态查询使用该工具本身的权限与配置，例如 Kubernetes 工具可能访问当前集群。
+- **诊断与重试**：初始 `NotLoaded`，成功后 `Loaded`；无可执行文件、生成器不兼容、超过 5 秒分别显示 `Missing`、`Failed`、`TimedOut`，不会每按一个键都重试。单次查询失败为 `QueryFailed`，可随下次输入重试。查询跟随当前工作目录；宿主环境变量（例如 `KUBECONFIG` 或 `PATH`）变更时，下一次匹配会重建缓存以使用新环境。安装/升级工具后可将开关关再开，清空缓存。生成期间提交或取消会回收活动子进程，后续仍可使用。静态 Spec 和历史快层不等生成器。
+
+本机对 `uv`、`rg`、`fd`、`dotnet`、`gh`、`kubectl`、`docker`、`rustup`、`starship`、`winget` 实际断言了候选内容。清单其余条目按上游文档或源码收录，是否可用取决于安装版本。
 
 ### 独立演示与诊断
 
@@ -141,7 +170,7 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 
 **终端粘贴与编辑器读取剪贴板是两条路径。** 默认 Win32 读法下 ConPTY 会去掉括号标记，终端粘贴像连续键入：例如粘入 `Write-Output two`，按一次 Ctrl+Z 只撤回 `two`，前面的命令和空格保留。终端粘贴多行还可能等同于逐行按 Enter。发给编辑器的 Ctrl+V 和 VT 括号粘贴都有整段边界，各可一次撤回。PoC 不用输入速度猜测粘贴。VT 路径不请求 Win32 键盘报告，以免把已入队的编码串留给接下来的控制台程序。
 
-演示宿主 [Host.ps1](Host.ps1) 在启动时运行已安装 CLI 自带的生成器：`uv generate-shell-completion powershell`、`rg --generate complete-powershell`、`fd --gen-completions powershell`，并加载生成的 PowerShell 补全脚本。`dotnet` 则用一层适配器在补全时调用 `dotnet complete --position`。这些都是原生层来源，不是内置 JSON Spec。仅导入模块不运行生成器，原生层复用当前会话已有的补全器。以下探针输出原生匹配数和耗时，不含键盘或终端绘制。
+演示宿主 [Host.ps1](Host.ps1) 启用上面的同一个按需开关；不会在启动时预跑生成器。这些候选来自原生层，而不是内置 JSON Spec。以下探针输出原生匹配数和耗时，不含键盘或终端绘制。
 
 ```powershell
 [PSAutocomplete.Reader]::RunCompletionProbes(@('Get-Ch', 'uv run --a', 'fd --ex', 'rg --co', 'dotnet bu'))
@@ -206,7 +235,7 @@ Set-PSAutocompleteOption -Reset
 
 在 `choices` 枚举值位置（包括零匹配）或上述暂不列路径的空位，原生层只滤掉 PowerShell 标为 `ProviderItem` / `ProviderContainer` 的候选，不按文本猜测文件名。其他原生候选和独立历史来源照常；`cd E:` 仍按 PowerShell 的盘内当前位置补全。
 
-Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Register-ArgumentCompleter -Native` 注册；模块不会接管这份注册表。与 [carapace 的 PowerShell 注册方式](https://carapace-sh.github.io/carapace-bin/setup.html#powershell) 共用时，列表和详情忽略第三方 SGR 配色，使用模块主题，插入文本不裁剪。
+Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Register-ArgumentCompleter -Native` 注册；模块不改写这些按名称注册的补全器。与 [carapace 的 PowerShell 注册方式](https://carapace-sh.github.io/carapace-bin/setup.html#powershell) 共用时，列表和详情忽略第三方 SGR 配色，使用模块主题，插入文本不裁剪。
 
 ### 3.4 编辑能力与历史管理
 
@@ -249,6 +278,7 @@ Spec 不接受脚本字段。真正的动态提供者仍用 PowerShell 的 `Regi
 ```powershell
 .\tests\Test-Phase1A.ps1
 .\tests\Test-Module.ps1    # 独立进程：启停/卸载、会话隔离、配置校验及示例
+.\tests\Test-NativeAdapters.ps1  # 首用、实装 CLI、缓存、所有权、超时/取消和回收
 # 上一步构建后，在独立 Windows ConPTY 中运行 Win32 和 VT 两种输入路径
 uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py
 # 可选：给出可信 carapace.exe 路径，在一次性子会话注册真实 git 桥；测试不会下载/安装

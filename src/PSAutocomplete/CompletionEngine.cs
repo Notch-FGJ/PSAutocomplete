@@ -2,7 +2,7 @@ using System.Management.Automation;
 
 namespace PSAutocomplete;
 
-internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : IDisposable
+internal sealed class CompletionEngine(bool appendDirectorySeparator = true, NativeAdapterSession? adapters = null) : IDisposable
 {
     private readonly object _lock = new();
     private readonly AutoResetEvent _requestSignal = new(false);
@@ -35,7 +35,7 @@ internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : I
         }
         _shutdownEvent.Set();
         _requestSignal.Set();
-        if (ps is not null) Stop(ps);
+        if (ps is not null) { adapters?.CancelActive(); Stop(ps); }
     }
 
     private static void Stop(PowerShell ps)
@@ -113,6 +113,7 @@ internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : I
 
         try
         {
+            adapters?.BeginCompletion(this);
             CommandCompletion cc = CommandCompletion.CompleteInput(
                 req.Text,
                 req.Cursor,
@@ -120,7 +121,7 @@ internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : I
                 powershell: ps);
 
             var items = new List<CompletionItem>(cc.CompletionMatches.Count);
-            bool hidePaths = req.PathHint == NativePathHint.Suppress;
+            bool hidePaths = req.PathHint == NativePathHint.Suppress || adapters?.SuppressFileFallback == true;
             foreach (CompletionResult match in cc.CompletionMatches)
             {
                 // Filter by provider type, not label or spelling. Registered completers can
@@ -154,6 +155,7 @@ internal sealed class CompletionEngine(bool appendDirectorySeparator = true) : I
         }
         finally
         {
+            adapters?.EndCompletion();
             var current = variables.Get(exitCode);
             if (original is null && current is not null) variables.Remove(exitCode);
             else if (original is not null && (current is null || !Equals(saved, current.Value))) variables.Set(exitCode, saved);
