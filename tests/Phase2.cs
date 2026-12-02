@@ -62,6 +62,66 @@ public static class Phase2
                 Check(store.Search("").Count == 0,"memory mode read disk"); store.Add("memory"); Check(store.Search("").Single() == "memory","memory-only did not recall");
                 store.SetPolicy(Options("""{"HistoryMode":"Disabled"}""")); store.Add("off"); Check(store.Search("").Count == 0 && new FileInfo(path).Length == size,"disabled or memory mode wrote disk");
             });
+            Run("History identity is case-sensitive in recall, Ctrl+R and fast completion", () =>
+            {
+                const string lower = "git branch -d demo", upper = "git branch -D demo", query = "GIT BR";
+                foreach (var policy in Enum.GetValues<HistoryDuplicates>())
+                {
+                    var o = new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, HistoryDuplicates=policy, NativeCompletion=false };
+                    var store = new HistoryStore(path,o);
+                    string[] executions = [lower,upper,upper,lower];
+                    foreach (string command in executions) store.Add(command);
+                    string[] expected = policy == HistoryDuplicates.None ? executions.Reverse().ToArray() : [lower,upper];
+                    Check(store.RecallNewestFirst().SequenceEqual(expected), $"arrow recall identity: {policy}");
+                    var e = new LineEditor(store,options:o,fast:new(store,o)); Type(e,query);
+                    e.FlushRequest(_=>throw new Exception("unexpected native request"));
+                    Check(e.Menu.Completions!.Items.Select(i=>i.CompletionText).SequenceEqual([lower,upper]), $"duplicate or lost fast edit: {policy}");
+                    Press(e,'R',true); State(e,query);
+                    Check(e.Menu.HistoryItems.SequenceEqual(expected), $"Ctrl+R lost original casing or repetition: {policy}");
+                    Press(e,Down); Press(e,Down); State(e,upper,true); Press(e,Esc); State(e,query);
+                }
+            });
+            Run("Ranked history matches and bounded prefix candidates keep newest original spellings", () =>
+            {
+                var o = new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, HistoryMatch=HistoryMatch.Fuzzy };
+                var store = new HistoryStore(path,o);
+                foreach (string s in new[]{"Ab-old","a..b","x ab","AB-old","ab-new","x ab","x a..b","miss"}) store.Add(s);
+                string[] ranked = ["ab-new","AB-old","Ab-old","x ab","x a..b","a..b"];
+                foreach (int limit in new[]{0,1,3,4,5,80})
+                    Check(store.Search("aB",limit).SequenceEqual(ranked.Take(limit)), $"rank/dedup at limit {limit}");
+                store.Add("probe oldest");
+                for (int i=0; i<511; i++) store.Add($"unrelated {i}");
+                Check(store.CompletionPrefixes("PROBE").SequenceEqual(["probe oldest"]), "missed 512th entry");
+                store.Add("one more"); Check(store.CompletionPrefixes("PROBE").Count == 0, "scanned beyond 512 entries");
+                for (int i=0; i<7; i++) store.Add($"probe {i}");
+                Check(store.CompletionPrefixes("PROBE").SequenceEqual(Enumerable.Range(1,6).Reverse().Select(i=>$"probe {i}")), "fast candidate limit/order");
+            });
+            Run("Bounded history index survives policy changes, eviction, filtering and JSONL reload", () =>
+            {
+                string[] seed = ["\"old\"","\"B\"","bad-json","\"b\"","\"skip-old\"","\"B\"","null","\"line\\r\\nnext\""];
+                File.WriteAllLines(path,seed); // This replay owns the temporary journal.
+                var bytes = File.ReadAllBytes(path);
+                var store = new HistoryStore(path,Options("""{"HistoryDuplicates":"None"}"""));
+                void Expect(params string[] items) => Check(store.RecallNewestFirst().SequenceEqual(items), "wrong retained history: " + string.Join(" | ",items));
+                Expect("line\nnext","B","skip-old","b","B","old");
+                var all = Options("""{"HistoryDuplicates":"All","MaxHistory":3,"SkipCommands":["^skip"]}""");
+                store.SetPolicy(all); Expect("line\nnext","B","b");
+                Check(File.ReadAllBytes(path).SequenceEqual(bytes),"loading or changing retention rewrote the journal");
+                foreach (string s in new[]{"b","b","new","B","skip-new"}) store.Add(s);
+                Expect("B","new","b");
+                Check(File.ReadAllLines(path).SequenceEqual(seed.Concat(["\"b\"","\"new\"","\"B\""])),"moved vs consecutive repeat append semantics");
+                Check(new HistoryStore(path,all).RecallNewestFirst().SequenceEqual(store.RecallNewestFirst()),"reload order changed");
+                store.SetPolicy(Options("""{"HistoryDuplicates":"All","MaxHistory":2,"SkipCommands":["^new$"]}""")); Expect("B","b");
+                store.SetPolicy(Options("""{"HistoryDuplicates":"All","MaxHistory":1}""")); Expect("B");
+                store.Add("new"); Expect("new"); store.Add("b"); Expect("b"); // Reinsert both a filtered and a trimmed node.
+                bytes = File.ReadAllBytes(path);
+                store.SetPolicy(Options("""{"HistoryMode":"MemoryOnly","HistoryDuplicates":"All"}""")); Expect();
+                store.Add("b"); store.Add("private");
+                store.SetPolicy(Options("""{"HistoryMode":"MemoryOnly","HistoryDuplicates":"None"}"""));
+                store.Add("private"); Expect("private","private","b");
+                store.SetPolicy(all); Expect("b","new","B");
+                Check(File.ReadAllBytes(path).SequenceEqual(bytes),"memory-only records or policy changes reached disk");
+            });
             return passed.ToArray();
         }
         finally { File.Delete(path); }

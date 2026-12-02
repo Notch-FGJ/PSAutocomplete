@@ -125,7 +125,9 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | BuiltInSpecs | 默认 `@('git','agy')`；可传子集或 `@()`，不影响已注册的自定义 Spec。见第 3.3 节。 |
 | HistoryMode / HistoryPath | `File`（默认）、`MemoryOnly`、`Disabled`。File 使用专用 JSONL；自定义路径必须为绝对 `.jsonl` 路径。模式/路径切换隔离历史，不把内存会话的条目抄回磁盘。 |
 | SkipCommands / MemoryOnlyCommands | 不区分大小写的非回溯正则数组，对完整命令匹配。前者既不记忆也不落盘；后者仅入本会话内存。跳过优先，匹配超时跳过。默认均为空，未内置敏感命令识别。 |
-| MaxHistory / HistoryDuplicates / HistoryMatch | 内存最多 1–100000 条（默认 5000，不截断磁盘文件）。去重 `Consecutive`（默认，合并相邻记录，回溯去重）、`All`（同条目移到最新）、`None`。匹配 `PrefixAndSubstring`（默认）、`Prefix`、`Fuzzy`（前缀优先，再子串、再有序子序列）。 |
+| MaxHistory / HistoryDuplicates / HistoryMatch | 内存最多 1–100000 条（默认 5000，不截断磁盘文件）。`Consecutive`（默认）合并相邻重复，`↑` 和 `Ctrl+R` 每条只显示最近一次；`All` 将重复命令移到最新；`None` 保留每次执行。搜索不区分大小写：`PrefixAndSubstring`（默认）、`Prefix`、`Fuzzy`（前缀优先，再子串、再有序子序列，同级最新优先）。 |
+
+历史去重按整条命令区分大小写：搜索 `GIT BR` 能同时找到 `git branch -d demo` 和 `git branch -D demo`，选择后保留原文。普通补全网格中，完全相同的历史编辑只提供一项，即使 `HistoryDuplicates = None`。
 
 > 默认历史文件是 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取、迁移或修改 PSReadLine 日常历史。每条命令以一个 JSON 字符串保存，保留换行和空白。过滤和容量配置不重写或清理既有磁盘记录。
 

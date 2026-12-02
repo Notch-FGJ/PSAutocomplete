@@ -29,8 +29,12 @@ internal sealed class HistoryRules
 
 internal sealed class HistoryStore
 {
+    // Identity is the entire command, including case. Finding that command is case-insensitive.
+    private static readonly StringComparer Identity = StringComparer.Ordinal;
+    private const StringComparison QueryComparison = StringComparison.OrdinalIgnoreCase;
     private readonly string _historyPath;
-    private readonly List<string> _entries = [];
+    private readonly LinkedList<string> _entries = new(); // Oldest first, newest at the tail.
+    private Dictionary<string, LinkedListNode<string>>? _byCommand; // All only.
     private readonly object _lock = new();
     private EditorOptions _options;
 
@@ -38,6 +42,7 @@ internal sealed class HistoryStore
     {
         _historyPath = historyPath ?? GetDefaultHistoryPath();
         _options = options ?? new EditorOptions();
+        RebuildIndex();
         if (_options.HistoryMode == HistoryMode.File) LoadFromFile();
     }
     public static string GetDefaultHistoryPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl");
@@ -48,33 +53,55 @@ internal sealed class HistoryStore
             var old = _options;
             bool modeChanged = old.HistoryMode != options.HistoryMode;
             _options = options;
-            if (modeChanged)
+            if (modeChanged) _entries.Clear();
+            else if (!old.SkipCommands.SequenceEqual(options.SkipCommands))
             {
-                _entries.Clear();
-                if (options.HistoryMode == HistoryMode.File) LoadFromFile();
-            }
-            else
-            {
-                if (!old.SkipCommands.SequenceEqual(options.SkipCommands))
-                    _entries.RemoveAll(s => options.Rules.Classify(s, options.HistoryMode) == HistoryDisposition.Skip);
-                if (old.HistoryDuplicates != options.HistoryDuplicates && options.HistoryDuplicates == HistoryDuplicates.All)
+                for (var node = _entries.First; node != null;)
                 {
-                    var seen = new HashSet<string>(StringComparer.Ordinal);
-                    _entries.Reverse(); _entries.RemoveAll(s => !seen.Add(s)); _entries.Reverse();
+                    var next = node.Next;
+                    if (options.Rules.Classify(node.Value, options.HistoryMode) == HistoryDisposition.Skip) Remove(node);
+                    node = next;
                 }
-                Trim();
             }
+            if (modeChanged || old.HistoryDuplicates != options.HistoryDuplicates) RebuildIndex();
+            Trim();
+            if (modeChanged && options.HistoryMode == HistoryMode.File) LoadFromFile();
         }
+    }
+    private void RebuildIndex()
+    {
+        _byCommand = _options.HistoryDuplicates == HistoryDuplicates.All ? new(Identity) : null;
+        if (_byCommand == null) return;
+        // Switching to All preserves the newest occurrence, before applying the capacity limit.
+        for (var node = _entries.Last; node != null;)
+        {
+            var previous = node.Previous;
+            if (!_byCommand.TryAdd(node.Value, node)) _entries.Remove(node); // The indexed node stays.
+            node = previous;
+        }
+    }
+    private void Remove(LinkedListNode<string> node)
+    {
+        _byCommand?.Remove(node.Value);
+        _entries.Remove(node);
     }
     private void Trim()
     {
-        if (_entries.Count > _options.MaxHistory) _entries.RemoveRange(0, _entries.Count - _options.MaxHistory);
+        while (_entries.Count > _options.MaxHistory) Remove(_entries.First!);
     }
     private bool Remember(string command)
     {
-        if (_options.HistoryDuplicates != HistoryDuplicates.None && _entries.Count > 0 && _entries[^1] == command) return false;
-        if (_options.HistoryDuplicates == HistoryDuplicates.All) _entries.Remove(command);
-        _entries.Add(command); Trim(); return true;
+        if (_options.HistoryDuplicates != HistoryDuplicates.None && Identity.Equals(_entries.Last?.Value, command)) return false;
+        if (_byCommand != null && _byCommand.TryGetValue(command, out var node))
+        {
+            _entries.Remove(node);
+            _entries.AddLast(node);
+            return true; // A nonconsecutive repeat still appends to JSONL to persist the new order.
+        }
+        var added = _entries.AddLast(command);
+        _byCommand?.Add(command, added);
+        Trim();
+        return true;
     }
     public void Add(string command)
     {
@@ -92,14 +119,17 @@ internal sealed class HistoryStore
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
+    // All is unique in storage; None intentionally exposes repeated executions in recall/search.
+    private HashSet<string>? ViewSeenSet() => _options.HistoryDuplicates == HistoryDuplicates.Consecutive ? new(Identity) : null;
+
     public IReadOnlyList<string> RecallNewestFirst()
     {
         lock (_lock)
         {
             var items = new List<string>(_entries.Count);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = _entries.Count - 1; i >= 0; i--)
-                if (_options.HistoryDuplicates == HistoryDuplicates.None || seen.Add(_entries[i])) items.Add(_entries[i]);
+            var seen = ViewSeenSet();
+            for (var node = _entries.Last; node != null; node = node.Previous)
+                if (seen == null || seen.Add(node.Value)) items.Add(node.Value);
             return items;
         }
     }
@@ -108,31 +138,41 @@ internal sealed class HistoryStore
         var matches = new List<string>(4);
         lock (_lock)
         {
-            for (int i = _entries.Count - 1, stop = Math.Max(0, _entries.Count - 512); i >= stop && matches.Count < 6; i--)
+            int scanned = 0;
+            for (var node = _entries.Last; node != null && scanned < 512 && matches.Count < 6; node = node.Previous, scanned++)
             {
-                string entry = _entries[i];
-                if (entry.Length > text.Length && entry.Length <= 4096 && entry.StartsWith(text, StringComparison.OrdinalIgnoreCase)
-                    && !matches.Contains(entry, StringComparer.Ordinal)) matches.Add(entry);
+                string entry = node.Value;
+                if (entry.Length > text.Length && entry.Length <= 4096 && entry.StartsWith(text, QueryComparison)
+                    && !matches.Contains(entry, Identity)) matches.Add(entry);
             }
         }
         return matches;
     }
     public List<string> Search(string query, int maxCount = 80)
     {
+        if (maxCount <= 0) return [];
         var prefix = new List<string>(); var substring = new List<string>(); var fuzzy = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         lock (_lock)
         {
-            for (int i = _entries.Count - 1; i >= 0; i--)
+            var seen = ViewSeenSet();
+            for (var node = _entries.Last; node != null; node = node.Previous)
             {
-                string item = _entries[i];
-                if (_options.HistoryDuplicates != HistoryDuplicates.None && !seen.Add(item)) continue;
-                if (item.StartsWith(query, StringComparison.OrdinalIgnoreCase)) { prefix.Add(item); if (prefix.Count == maxCount) break; }
-                else if (_options.HistoryMatch != HistoryMatch.Prefix && substring.Count < maxCount && item.Contains(query, StringComparison.OrdinalIgnoreCase)) substring.Add(item);
-                else if (_options.HistoryMatch == HistoryMatch.Fuzzy && fuzzy.Count < maxCount && Subsequence(query, item)) fuzzy.Add(item);
+                string item = node.Value;
+                List<string> group;
+                if (item.StartsWith(query, QueryComparison)) group = prefix;
+                else if (_options.HistoryMatch == HistoryMatch.Prefix || substring.Count == maxCount) continue;
+                else if (item.Contains(query, QueryComparison)) group = substring;
+                else if (_options.HistoryMatch == HistoryMatch.Fuzzy && fuzzy.Count < maxCount && Subsequence(query, item)) group = fuzzy;
+                else continue;
+                // Only retain identities of actual hits, never every entry scanned on a miss.
+                if (seen != null && !seen.Add(item)) continue;
+                group.Add(item);
+                if (prefix.Count == maxCount) return prefix;
             }
         }
-        return prefix.Concat(substring).Concat(fuzzy).Take(maxCount).ToList();
+        if (substring.Count != 0) prefix.AddRange(substring.Take(maxCount - prefix.Count));
+        if (fuzzy.Count != 0) prefix.AddRange(fuzzy.Take(maxCount - prefix.Count));
+        return prefix;
     }
     private static bool Subsequence(string query, string item)
     {
