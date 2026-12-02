@@ -227,6 +227,39 @@ public static class Phase1B
                 clip.Text = null; Press(e, 'V', true); Check(e.Buffer.HasSelection, "empty clipboard erased selection");
                 Type(e, "!"); State(e, "ok!"); Press(e, 'C', true); Check(e.Canceled, "unselected Ctrl+C no longer cancels");
             });
+            Run("Whole-grapheme Backspace/Delete, navigation, selection and undo", () =>
+            {
+                foreach (string g in new[]{"👨‍👩‍👧‍👦", "👩🏽‍💻", "👍🏽", "🇨🇳", "1\uFE0F\u20E3", "✈\uFE0F", "e\u0301"})
+                {
+                    string line="A"+g+"B"; int end=line.Length-1;
+                    var clip=new Clipboard(); var e=new LineEditor(h,clip); Type(e,line); Press(e,Left);
+                    Press(e,8); State(e,"AB",cursor:1); Press(e,'Z',true); State(e,line,cursor:end);
+                    Press(e,Left); State(e,line,cursor:1); Press(e,46); State(e,"AB",cursor:1);
+                    Press(e,'Z',true); State(e,line,cursor:1); Press(e,'Y',true); State(e,"AB",cursor:1);
+                    Press(e,'Z',true); Press(e,Right,shift:true); Check(e.Buffer.SelectedText==g,"Shift+Right split "+g);
+                    Press(e,'X',true); State(e,"AB",cursor:1); Check(clip.Text==g,"Cut split "+g);
+                    Press(e,'Z',true); Check(e.Buffer.SelectedText==g && e.Buffer.Cursor==end,"Undo lost selection");
+                    Press(e,Right); Press(e,Left,shift:true); Check(e.Buffer.SelectedText==g && e.Buffer.Cursor==1,"Shift+Left split "+g);
+                    Type(e,"!"); State(e,"A!B",cursor:2);
+                }
+                var flags=Editor(h,"🇨🇳🇯🇵🇺"); Press(flags,8); State(flags,"🇨🇳🇯🇵"); Press(flags,8); State(flags,"🇨🇳");
+            });
+            Run("Edits which join graphemes, word/vertical endpoints and exact UTF-16 completion ranges", () =>
+            {
+                var e=Editor(h,"👩👧!"); Press(e,36); Press(e,Right); Type(e,"\u200D");
+                State(e,"👩‍👧!",cursor:"👩‍👧".Length); Type(e,"x"); State(e,"👩‍👧x!",cursor:"👩‍👧x".Length);
+                e=Editor(h,"🇨-🇳!"); Press(e,36); Press(e,Right); Press(e,46); State(e,"🇨🇳!",cursor:4);
+                Press(e,8); State(e,"!",cursor:0); Press(e,'Z',true); Press(e,'Z',true); State(e,"🇨-🇳!",cursor:2);
+                const string word="x.\u0301y"; e=Editor(h,word); Press(e,Left,ctrl:true); State(e,word,cursor:3);
+                Press(e,36); Press(e,Right,ctrl:true); State(e,word,cursor:3); Press(e,8,ctrl:true); State(e,"y",cursor:0);
+                Press(e,'Z',true); Press(e,36); Press(e,46,ctrl:true); State(e,"y",cursor:0);
+                e=Editor(h,"ab\n👍🏽x"); Press(e,'A',true); Press(e,35); Press(e,Down,shift:true);
+                Check(e.Buffer.Cursor is 3 or 7,"Vertical selection ended inside a grapheme");
+                // A provider may intentionally replace just the modifier. Keep its scalar-safe UTF-16 range exact.
+                e=Editor(h,"A👍🏽B"); Press(e,Left); var snap=Pending(e,"🏻") with {ReplacementIndex=3, ReplacementLength=2};
+                Check(snap.Cursor==5 && e.Apply(snap),"Completion did not receive the original UTF-16 offset");
+                Press(e,Down); State(e,"A👍🏻B",true,5); Press(e,Esc); State(e,"A👍🏽B",cursor:5);
+            });
             Run("Physical layout: logical continuation prompts, cursor, soft wraps and selection", () =>
             {
                 static string RowText(InputLayout l, int i, string s, int a = 0, int b = 0)

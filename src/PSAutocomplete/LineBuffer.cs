@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace PSAutocomplete;
@@ -8,6 +9,7 @@ internal sealed class LineBuffer
 {
     private readonly StringBuilder _sb = new();
     private string? _text;
+    private int[]? _elementStarts; // UTF-16 offsets, valid only for this text.
     public int Cursor { get; private set; }
     public int? Anchor { get; private set; }
     public int Length => _sb.Length;
@@ -17,7 +19,11 @@ internal sealed class LineBuffer
     public int SelectionEnd => Math.Max(Cursor, Anchor ?? Cursor);
     public string SelectedText => Text[SelectionStart..SelectionEnd];
     public EditPoint Capture() => new(Text, Cursor, Anchor);
-    public void Restore(EditPoint state) { SetText(state.Text, state.Cursor); Anchor = state.Anchor; }
+    public void Restore(EditPoint state)
+    {
+        SetText(state.Text, state.Cursor);
+        if (state.Anchor is int anchor) Anchor = ElementEdges(Math.Clamp(anchor, 0, Length)).Left;
+    }
 
     // Only terminal CR/CRLF are newlines here. Other Unicode separators may be command data.
     public static string NormalizeNewlines(string s) => s.Contains('\r') ? s.Replace("\r\n", "\n").Replace('\r', '\n') : s;
@@ -26,7 +32,8 @@ internal sealed class LineBuffer
     {
         _sb.Clear().Append(text);
         _text = text;
-        Cursor = BoundaryAtOrBefore(Math.Clamp(cursor ?? Length, 0, Length));
+        _elementStarts = null;
+        Cursor = ElementEdges(Math.Clamp(cursor ?? Length, 0, Length)).Left;
         Anchor = null;
     }
 
@@ -40,9 +47,9 @@ internal sealed class LineBuffer
     }
     public void Insert(string text) => ReplaceRange(SelectionStart, SelectionEnd - SelectionStart, text);
 
-    public bool Backspace() => DeleteSelection() || (Cursor > 0 && Remove(BoundaryAtOrBefore(Cursor - 1), Cursor));
+    public bool Backspace() => DeleteSelection() || (Cursor > 0 && Remove(PreviousBoundary(Cursor), Cursor));
     public bool Delete() => DeleteSelection() || (Cursor < Length && Remove(Cursor, NextBoundary(Cursor)));
-    public bool MoveLeft() => Cursor > 0 && Move(BoundaryAtOrBefore(Cursor - 1));
+    public bool MoveLeft() => Cursor > 0 && Move(PreviousBoundary(Cursor));
     public bool MoveRight() => Cursor < Length && Move(NextBoundary(Cursor));
     public bool MoveHome() => Move(0);
     public bool MoveEnd() => Move(Length);
@@ -78,14 +85,20 @@ internal sealed class LineBuffer
     private int LineEnd(int pos) { while (pos < Length && _sb[pos] != '\n') pos++; return pos; }
     private int WordLeft(int pos)
     {
-        while (pos > 0 && IsWordSeparator(_sb[pos - 1])) pos--;
-        while (pos > 0 && !IsWordSeparator(_sb[pos - 1])) pos--;
+        bool inWord = false;
+        while (pos > 0)
+        {
+            int prev = PreviousBoundary(pos);
+            if (!IsWordSeparator(_sb[prev])) inWord = true;
+            else if (inWord) break;
+            pos = prev;
+        }
         return pos;
     }
     private int WordRight(int pos)
     {
-        while (pos < Length && !IsWordSeparator(_sb[pos])) pos++;
-        while (pos < Length && IsWordSeparator(_sb[pos])) pos++;
+        while (pos < Length && !IsWordSeparator(_sb[pos])) pos = NextBoundary(pos);
+        while (pos < Length && IsWordSeparator(_sb[pos])) pos = NextBoundary(pos);
         return pos;
     }
     private bool Move(int pos) { if (pos == Cursor) return false; Cursor = pos; return true; }
@@ -98,15 +111,34 @@ internal sealed class LineBuffer
     {
         int start = Math.Clamp(startIndex, 0, Length);
         int end = start + Math.Clamp(length, 0, Length - start);
-        start = BoundaryAtOrBefore(start);
+        // Providers specify exact UTF-16 splices (e.g. just a skin-tone modifier).
+        // User edits already supply whole graphemes. Never widen a provider edit to one.
+        if (SplitsPair(start)) start--;
         end = length <= 0 ? start : SplitsPair(end) ? end + 1 : end;
         _sb.Remove(start, end - start).Insert(start, replacement);
         _text = null;
-        Cursor = BoundaryAtOrBefore(start + Math.Clamp(caret ?? replacement.Length, 0, replacement.Length));
+        _elementStarts = null;
+        // The splice itself may join its two neighbors into a new grapheme. Continue
+        // typing after that grapheme, not inside it or back before the inserted text.
+        Cursor = ElementEdges(start + Math.Clamp(caret ?? replacement.Length, 0, replacement.Length)).Right;
         Anchor = null;
     }
     private bool SplitsPair(int index) => index > 0 && index < Length && char.IsSurrogatePair(_sb[index - 1], _sb[index]);
-    private int BoundaryAtOrBefore(int index) => SplitsPair(index) ? index - 1 : index;
-    private int NextBoundary(int index) => SplitsPair(index + 1) ? index + 2 : index + 1;
+    private int PreviousBoundary(int index) => ElementEdges(index - 1).Left;
+    private int NextBoundary(int index) => ElementEdges(index + 1).Right;
+
+    // A boundary maps to itself on both sides; an interior offset maps to the edges
+    // of its extended grapheme cluster. Cache segmentation for navigation/selection.
+    private (int Left, int Right) ElementEdges(int index)
+    {
+        if (index == 0 || index == Length) return (index, index);
+        char left = _sb[index - 1], right = _sb[index];
+        if (char.IsAscii(left) && char.IsAscii(right) && !(left == '\r' && right == '\n')) return (index, index);
+        var starts = _elementStarts ??= StringInfo.ParseCombiningCharacters(Text);
+        int i = Array.BinarySearch(starts, index);
+        if (i >= 0) return (index, index);
+        i = ~i;
+        return (starts[i - 1], i < starts.Length ? starts[i] : Length);
+    }
     private static bool IsWordSeparator(char c) => char.IsWhiteSpace(c) || c is '\\' or '/' or '.' or '-' or '_' or '=' or ':' or ';' or '|' or '(' or ')' or '"' or '\'';
 }
