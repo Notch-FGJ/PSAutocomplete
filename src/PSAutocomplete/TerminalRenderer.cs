@@ -25,13 +25,11 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
     private bool Ascii => options.GlyphMode == GlyphMode.Ascii;
     private string Marker => options.GlyphMode switch { GlyphMode.Ascii => ">", GlyphMode.NerdFont => "\uf0da", _ => "▸" };
     private string Clip(string text, int width) => TextWidth.Truncate(text, width, Ascii ? "..." : "…");
+    private string Display(string text) => TextWidth.SingleLine(text, Ascii);
     private string? _filter;
     private IReadOnlyList<string> _matches = [];
-    private string Display(string text)
-    {
-        var line = TextWidth.SingleLine(text);
-        return Ascii && text.Any(char.IsControl) ? line.Replace(" ↵ ", " / ") : line;
-    }
+    private CompletionGridView? _grid, _passiveGrid;
+    private IReadOnlyList<string>? _focusedHistory;
 
     private int _firstGridBodyLine;
     private int _originCol;
@@ -286,14 +284,23 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         int body = Math.Min(options.MaxRows, Math.Clamp(winH / 3, 3, 40));
         int budget = Math.Min(availableRows, body + 1 + (options.ShowTooltips ? 1 : 0));
         const int header = 1;
+        if (!ReferenceEquals(_grid?.Snapshot, menu.Completions))
+        {
+            _grid = menu.Completions is { } snap ? new(snap, Ascii) : null;
+            _passiveGrid = null; _focusedHistory = null; _filter = null;
+        }
         if (stacked && menu.Mode != MenuMode.HistoryList && showHistory && filter.Length > 0)
         {
-            if (_filter != filter) { _filter = filter; _matches = history.Search(filter, 3); }
-            // Passive section never takes ownership of selection, scroll or grid columns.
-            int n = Math.Min(_matches.Count, Math.Min(body, budget - (menu.Mode == MenuMode.CompletionGrid ? 2 : 0)) - header);
+            int room = Math.Min(body, budget - (menu.Mode == MenuMode.CompletionGrid ? 2 : 0)) - header;
+            if (room > 0 && _filter != filter)
+            {
+                _filter = filter;
+                _matches = history.Search(filter, 4, _grid?.HistoryLines); // Exclude before limiting; a fourth means 3+.
+            }
+            int n = Math.Min(3, Math.Min(_matches.Count, room));
             if (n > 0)
             {
-                lines.Add(FormatHeader($"─ History ({_matches.Count}{(_matches.Count == 3 ? "+" : "")}) ", FgMauve, winW));
+                lines.Add(FormatHeader($"─ History ({Math.Min(3,_matches.Count)}{(_matches.Count > 3 ? "+" : "")}) ", FgMauve, winW));
                 foreach (var entry in _matches.Take(n)) lines.Add($"{FgSubtext0}   {Clip(Display(entry), winW - 4)}{Reset}");
             }
         }
@@ -301,15 +308,23 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         int rows = Math.Min(body, Math.Max(1, available - header));
         if (menu.Mode == MenuMode.HistoryList)
         {
-            bool hasGrid = stacked && menu.Completions is { Items.Count: > 0 } && budget >= 4;
-            BuildHistoryLines(lines, menu, winW, hasGrid ? Math.Min(rows, Math.Min(3, budget - 3)) : rows);
-            if (hasGrid && menu.Completions is { } snap && lines.Count + 2 <= budget)
+            CompletionGridView? passive = null;
+            if (stacked && budget >= 4 && _grid != null)
             {
-                var passive = new MenuState(); passive.UpdateCompletions(snap);
-                BuildCompletionGridLines(lines, passive, false, winW, budget - lines.Count - 1, passive: true);
+                if (!ReferenceEquals(_focusedHistory, menu.HistoryItems))
+                {
+                    _focusedHistory = menu.HistoryItems;
+                    var keep = _grid.ExceptHistory(_focusedHistory);
+                    _passiveGrid = keep == null ? null : ReferenceEquals(keep, _grid.Snapshot) ? _grid : new(keep, Ascii);
+                }
+                passive = _passiveGrid;
             }
+            bool hasGrid = passive is { Snapshot.Items.Count: > 0 };
+            BuildHistoryLines(lines, menu, winW, hasGrid ? Math.Min(rows, Math.Min(3, budget - 3)) : rows);
+            if (hasGrid && lines.Count + 2 <= budget)
+                BuildCompletionGridLines(lines, passive!, null, false, winW, budget - lines.Count - 1);
         }
-        else if (menu.Mode == MenuMode.CompletionGrid) BuildCompletionGridLines(lines, menu, isBusy, winW, rows);
+        else if (menu.Mode == MenuMode.CompletionGrid && _grid != null) BuildCompletionGridLines(lines, _grid, menu, isBusy, winW, rows);
         if (lines.Count > budget) lines.RemoveRange(budget, lines.Count - budget);
         return lines;
     }
@@ -355,46 +370,37 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         }
     }
 
-    private void BuildCompletionGridLines(List<string> lines, MenuState menu, bool isBusy, int winW, int maxBodyRows, bool passive = false)
+    private void BuildCompletionGridLines(List<string> lines, CompletionGridView grid, MenuState? focus, bool isBusy, int winW, int maxBodyRows)
     {
-        menu.VisibleRows = maxBodyRows;
-        var snapshot = menu.Completions;
-        if (snapshot is null || snapshot.Items.Count == 0)
-            return;
-
-        var items = snapshot.Items;
+        var items = grid.Snapshot.Items;
         int total = items.Count;
-
-        // Compute dynamic multi-column tile width (zsh-autocomplete style).
-        int maxItemWidth = 0;
-        int sampleCount = Math.Min(total, 80);
-        for (int i = 0; i < sampleCount; i++)
-            maxItemWidth = Math.Max(maxItemWidth, TextWidth.GetDisplayWidth(Display(items[i].ListItemText)));
-
-        int maxCellContent = Math.Min(options.MaxColumnWidth, winW - 3);
-        int cellContentWidth = Math.Clamp(maxItemWidth, 8, maxCellContent);
+        int cellContentWidth = Math.Clamp(grid.PreferredWidth, 8, Math.Min(options.MaxColumnWidth, winW - 3));
         int cellOuterWidth = cellContentWidth + 3; // 1 leading space + content + 2 gap spaces
         int cols = Math.Clamp(winW / cellOuterWidth, 1, options.MaxColumns);
-        menu.GridColumns = cols;
-        menu.EnsureSelectedVisible();
+        if (focus != null)
+        {
+            focus.VisibleRows = maxBodyRows;
+            focus.GridColumns = cols;
+            focus.EnsureSelectedVisible();
+        }
 
         int totalRows = (total + cols - 1) / cols;
-        int startRow = Math.Clamp(menu.ScrollTopRow, 0, Math.Max(0, totalRows - 1));
+        int startRow = Math.Clamp(focus?.ScrollTopRow ?? 0, 0, Math.Max(0, totalRows - 1));
         int endRow = Math.Min(totalRows, startRow + maxBodyRows);
 
         string busyMark = isBusy ? " …" : string.Empty;
         string rangeInfo = totalRows > maxBodyRows
             ? $" [{startRow * cols + 1}-{Math.Min(total, endRow * cols)}/{total}]"
             : $" ({total})";
-        string hint = menu.HasSelection
+        string hint = focus?.HasSelection == true
             ? "↑↓←→ preview · Tab/Enter confirm · Esc undo"
             : "↓/Tab select · ↑ history · Enter run";
-        bool hints = options.ShowHints && !options.Bindings.HasCustom && !passive;
+        bool hints = options.ShowHints && !options.Bindings.HasCustom && focus != null;
         if (!options.LiveInsertOnNavigate) hint = hint.Replace("preview", "select");
         if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) hint = hint.Replace("Tab/Enter confirm", "Tab confirm");
         lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark}{(hints ? " · " + hint : "")} ", FgBlue, winW));
 
-        if (!passive) _firstGridBodyLine = lines.Count;
+        if (focus != null) _firstGridBodyLine = lines.Count;
         var rowSb = new StringBuilder(winW * 2);
         for (int r = startRow; r < endRow; r++)
         {
@@ -406,8 +412,8 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
                     break;
 
                 CompletionItem item = items[idx];
-                bool selected = idx == menu.SelectedIndex;
-                string clipped = Clip(Display(item.ListItemText), cellContentWidth);
+                bool selected = idx == focus?.SelectedIndex;
+                string clipped = grid.Label(item, cellContentWidth);
                 string padded = TextWidth.PadRightDisplay(clipped, cellContentWidth);
 
                 if (selected)
@@ -427,7 +433,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         }
 
         // Show tooltip footer for the actively selected item if informative.
-        var selectedItem = menu.GetSelectedCompletion();
+        var selectedItem = focus?.GetSelectedCompletion();
         if (options.ShowTooltips && selectedItem is not null && !string.IsNullOrWhiteSpace(selectedItem.ToolTip))
         {
             string tip = Display(selectedItem.ToolTip).Trim();
@@ -452,6 +458,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
 
     private string GetItemColor(CompletionResultType type) => type switch
     {
+        CompletionResultType.History => FgSubtext0,
         CompletionResultType.ProviderContainer => FgBlue,
         CompletionResultType.ParameterName => FgPeach,
         CompletionResultType.Command => options.Palette.CandidateCommand,

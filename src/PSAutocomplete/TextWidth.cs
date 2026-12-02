@@ -39,12 +39,12 @@ internal static partial class TextWidth
     private static partial Regex Sgr();
     internal static string WithoutSgr(string text) => text.AsSpan().ContainsAny('\x1b','\x9b') ? Sgr().Replace(text, "") : text;
 
-    public static string SingleLine(string text)
+    public static string SingleLine(string text, bool ascii = false)
     {
         if (!text.Any(char.IsControl)) return text;
         var result = new StringBuilder();
         foreach (char c in text.ReplaceLineEndings("\n"))
-            result.Append(c == '\n' ? " ↵ " : c == '\t' ? " " : char.IsControl(c) ? "�" : c.ToString());
+            result.Append(c == '\n' ? (ascii ? " / " : " ↵ ") : c == '\t' ? " " : char.IsControl(c) ? "�" : c.ToString());
         return result.ToString();
     }
 

@@ -50,6 +50,89 @@ public static class Phase2
                 Check(list.Contains("Completions") && list.Contains(" > go recent") && e.Menu.GridColumns == 1 && e.Menu.GetSelectedHistory() == "go recent", "passive grid stole history focus");
                 Type(e,"X"); Check(!Draw().Contains("Completions"), "stale passive grid after edit");
             });
+            Run("Long history labels leave mixed grid columns to regular candidates, with useful suffixes", () =>
+            {
+                const string query = "git st";
+                foreach (var glyph in new[]{GlyphMode.Unicode,GlyphMode.Ascii})
+                {
+                    var o = new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, GlyphMode=glyph, ShowHints=false, ShowTooltips=false };
+                    var store = new HistoryStore(path,o); var specs = new SpecRegistry().Snapshot(o);
+                    var fast = new FastCompletion(store,o,specs); var renderer = new TerminalRenderer(o,store);
+                    var menu = new MenuState(); CompletionSnapshot Grid() => fast.Complete(new(query,query.Length,1),out _);
+                    string Draw(int w) => TextWidth.WithoutSgr(string.Join('\n',renderer.BuildMenuLines(menu,false,w,30,10,query,true)));
+                    menu.UpdateCompletions(Grid()); Draw(100); int wide = menu.GridColumns; Draw(60); int narrow = menu.GridColumns;
+                    foreach (var flag in new[]{"--short","--branch","--ignored"}) store.Add("git status " + flag + " -- " + new string('x',45));
+                    menu.UpdateCompletions(Grid());
+                    foreach (var (w,cols) in new[]{(100,wide),(60,narrow)})
+                    {
+                        string frame = Draw(w);
+                        Check(menu.GridColumns==cols && cols==(w==100 ? 6 : 5), $"long history took over {w}-column grid: {cols} -> {menu.GridColumns}");
+                        Check(frame.Contains("status") && frame.Contains("stash") && new[]{"sh","br","ig"}.All(t=>frame.Contains("--"+t)), "missing differing history flags: "+frame);
+                        Check(frame.Split('\n').All(s=>TextWidth.GetDisplayWidth(s)<=w) && (glyph!=GlyphMode.Ascii || frame.All(char.IsAscii)),"overflow or wrong truncation glyphs");
+                    }
+                    // The first differing UTF-16 unit is inside a skin-tone modifier, not a safe label boundary.
+                    var unicode=new HistoryStore(path,o); foreach(string hand in new[]{"👍🏼","👍🏽"}) unicode.Add("git status " + hand + new string('x',40));
+                    menu.UpdateCompletions(new FastCompletion(unicode,o,specs).Complete(new(query,query.Length,2),out _));
+                    string compact = Draw(60);
+                    Check(compact.Contains("👍🏼") && compact.Contains("👍🏽"),"left elision split the displayed grapheme");
+                }
+            });
+            Run("Stacked history removes only passive duplicates, fills vacancies, and gives empty sections no rows", () =>
+            {
+                const string query="git st", other="echo git st older", line="git status --short --untracked-files=all";
+                var o = new EditorOptions { LayoutMode=LayoutMode.StackedSections, HistoryMode=HistoryMode.MemoryOnly, HistoryDuplicates=HistoryDuplicates.None, ShowHints=false, ShowTooltips=false };
+                var store = new HistoryStore(path,o); store.Add(other); for (int i=0;i<12;i++) store.Add(line);
+                var e = new LineEditor(store,options:o,fast:new(store,o)); var renderer = new TerminalRenderer(o,store);
+                string Draw(int rows=8) => TextWidth.WithoutSgr(string.Join('\n',renderer.BuildMenuLines(e.Menu,false,100,30,rows,e.FilterText,e.ShowSecondaryHistory)));
+                Type(e,query); var native=Pending(e,"stage") with { ReplacementIndex=4,ReplacementLength=2 };
+                string grid=Draw(); Check(grid.Contains("History (1)") && grid.Contains(other) && !grid[..grid.IndexOf("Completions",StringComparison.Ordinal)].Contains(line),"passive history did not backfill after repeated matches");
+                Check(!Draw(2).Contains("History") && e.Menu.CurrentItemCount==1,"short panel spent the selectable row on passive history");
+                Press(e,'R',true); string list=Draw(); Check(!list.Contains("Completions") && e.Menu.VisibleRows>3 && e.Menu.HistoryItems.Count==13,"empty passive grid reserved history rows or deduped active repeats");
+                Press(e,Down); State(e,line,true); Check(e.Apply(native),"late native result rejected");
+                list=Draw(); string passive=list[list.IndexOf("Completions",StringComparison.Ordinal)..];
+                Check(passive.Contains("stage") && !passive.Contains("--short") && e.Menu.GridColumns==1 && e.Menu.GetSelectedHistory()==line,"late passive grid duplicated history or stole focus");
+                Press(e,Esc); State(e,query); Draw(); Check(e.Menu.CurrentItemCount==2,"passive projection leaked into restored snapshot");
+                Press(e,Down); State(e,line,true); Press(e,Tab); State(e,line);
+            });
+            Run("Passive dedup uses the complete case-sensitive edit, not the label or a cached query alone", () =>
+            {
+                const string q="tool ", lower="tool -d Demo", upper="tool -D Demo", other="echo tool elsewhere";
+                var o=new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, LayoutMode=LayoutMode.StackedSections, HistoryCompletion=false, ShowHints=false, ShowTooltips=false };
+                var store=new HistoryStore(path,o); foreach(string s in new[]{other,lower,upper}) store.Add(s);
+                var e=new LineEditor(store,options:o); var renderer=new TerminalRenderer(o,store);
+                string Draw()=>TextWidth.WithoutSgr(string.Join('\n',renderer.BuildMenuLines(e.Menu,e.AwaitingCompletion,100,30,12,e.FilterText,e.ShowSecondaryHistory)));
+                Type(e,q); var native=Pending(e); string before=Draw();
+                Check(before.Contains("History (3)") && before.Contains(lower) && before.Contains(upper),"disabled history grid lost independent passive history or wrong 3+ count");
+                // Both labels are history strings. Only the first replaces the WHOLE draft.
+                Check(e.Apply(native with { Items=[new(lower,lower,"",CompletionResultType.History,new(0,q.Length)),
+                    new(upper,upper,"",CompletionResultType.History,new(q.Length,0))] }),"native history selection fixture rejected");
+                string after=Draw(); string top=after[..after.IndexOf("Completions",StringComparison.Ordinal)];
+                Check(top.Contains("History (2)") && top.Contains(upper) && !top.Contains(lower),"stale exclusion set, case folding, or excluded a token edit");
+                Press(e,'R',true); string list=Draw(); string bottom=list[list.IndexOf("Completions",StringComparison.Ordinal)..];
+                Check(bottom.Contains(upper) && !bottom.Contains(lower),"non-equivalent provider edit removed from passive grid");
+                // The Ctrl+R list is capped; an older fast entry outside it still belongs in the passive grid.
+                o=new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, HistoryDuplicates=HistoryDuplicates.None, LayoutMode=LayoutMode.StackedSections, NativeCompletion=false, ShowHints=false };
+                store=new HistoryStore(path,o); store.Add(lower); for(int i=0;i<81;i++) store.Add(upper);
+                e=new LineEditor(store,options:o,fast:new(store,o)); renderer=new TerminalRenderer(o,store); Type(e,q); e.FlushRequest(_=>throw new Exception());
+                Press(e,'R',true); list=Draw(); bottom=list[list.IndexOf("Completions",StringComparison.Ordinal)..];
+                Check(e.Menu.HistoryItems.Count==80 && bottom.Contains(lower) && !bottom.Contains(upper),"blanket-filtered older distinct history or altered the active list");
+            });
+            Run("Pure history gets wide cells; reflow on native arrival preserves the selected full edit and Esc", () =>
+            {
+                foreach (bool live in new[]{true,false})
+                {
+                    const string query="tool "; var o=new EditorOptions { HistoryMode=HistoryMode.MemoryOnly, LiveInsertOnNavigate=live, ShowHints=false, ShowTooltips=false };
+                    var store=new HistoryStore(path,o); string oldest="tool 界面\n"+new string('z',45); store.Add(oldest);
+                    for(int i=1;i<6;i++) store.Add($"tool 界面{i} "+new string('x',45));
+                    var e=new LineEditor(store,options:o,fast:new(store,o)); var renderer=new TerminalRenderer(o,store);
+                    void Draw()=>renderer.BuildMenuLines(e.Menu,false,100,30,2,e.FilterText,e.ShowSecondaryHistory);
+                    Type(e,query); var native=Pending(e,"other"); Draw(); Check(e.Menu.GridColumns==2,"all-history grid lost wide cells");
+                    Press(e,Tab,shift:true); Draw(); var picked=e.Menu.GetSelectedCompletion(); Check(picked?.CompletionText==oldest && e.Menu.ScrollTopRow==2,"history scrolling lost oldest entry");
+                    Check(e.Apply(native),"native rejected"); Draw(); State(e,live?oldest:query,true);
+                    Check(e.Menu.GridColumns==6 && e.Menu.ScrollTopRow==0 && ReferenceEquals(picked,e.Menu.GetSelectedCompletion()),"column change moved selection");
+                    Press(e,Esc); State(e,query); Press(e,Tab,shift:true); Press(e,Left); Press(e,Tab); State(e,oldest);
+                }
+            });
             Run("History filtering before persistence, memory-only/disabled, limits, dedup and fuzzy lookup", () =>
             {
                 var o = Options("""{"MaxHistory":3,"SkipCommands":["^skip"],"MemoryOnlyCommands":["private"],"HistoryDuplicates":"All","HistoryMatch":"Fuzzy"}""");

@@ -74,6 +74,7 @@ PSAutocomplete/
     ├── CompletionEngine.cs        # Latest-Wins 队列与宿主线程原生 / 路径补全
     ├── ConsoleInterop.cs          # Win32 ConsoleMode 接管 (含 Ctrl+C / VT 输出) + WaitForMultipleObjects / ReadConsoleInputW
     ├── TerminalRenderer.cs        # Catppuccin Mocha 着色、VT 同步输出绘制、底部滚屏锚点修正、Tooltip 底栏
+    ├── CompletionGridView.cs      # 候选显示宽度、历史缩略标签和只读区过滤，不改候选原文
     ├── MenuState.cs               # 单区切换状态机 (Hidden / CompletionGrid / HistoryList)、网格行列与翻页滚动
     ├── SyntaxHighlighter.cs       # 基于无 Runspace 依赖的 Parser.ParseInput 提供实时语法高亮
     ├── LineBuffer.cs              # 多行文本、光标、选区和按词编辑
@@ -117,8 +118,8 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | KeyMap | 快捷键 → 动作的覆盖，如 `@{'Ctrl+G'='History'; 'Ctrl+R'='Ignore'}`。不覆盖的按键保留默认行为；要移动而非增加别名，显式 Ignore 原键。支持 Enter/Tab/Escape/Backspace/Delete、方向键和 Home/End，或带 Ctrl/Alt 的字母，可加 Shift；VT 以终端实际能区分的键码为准。完整动作名见 [KeyBindings.cs](src/PSAutocomplete/KeyBindings.cs)。自定义映射时隐藏默认键位提示。 |
 | EnterBehaviorWhenSelected | `Confirm`（默认只确认）、`ConfirmAndExecute`（确认并提交）、`ExecuteHistoryOnly`（只对历史项直接执行）。默认 Tab 对应的 `Complete` 动作始终不执行。 |
 | LiveInsertOnNavigate / AutoAppendDirectorySeparator | 默认均开启；前者关闭时方向键只高亮，确认时才替换；后者控制目录补全的自动分隔符。开启时，带引号的目录会把分隔符和光标放在闭引号内，确认后可继续补子项；文件不加分隔符。 |
-| LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。非焦点区只展示，空间不足优先保留焦点区。 |
-| MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。ShowHints / ShowTooltips 分别控制提示和详情。 |
+| LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。焦点区已有的整行历史不在只读区重复展示；只读区没有剩余候选时不占行，空间不足时优先保留焦点区。 |
+| MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。混合网格按普通补全项定列宽；只有历史项时按历史定宽。过长的历史标签可省略共同前缀（左侧 `…`，ASCII 模式为 `<`），预览和确认始终使用完整原文。ShowHints / ShowTooltips 分别控制提示和详情。 |
 | Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
 | SpecCompletion / HistoryCompletion / NativeCompletion | 三个补全源开关，默认全开。HistoryCompletion 仅控制普通补全网格的历史快候选，不改变 Ctrl+R、↑ 回溯或历史保存。关闭 NativeCompletion 同时关闭宿主路径 / 动态补全。 |
 | AutoLoadNativeCompleters | 正式模块默认 `false`；设为 `true` 时，在 NativeCompletion 打开的情况下使用下方的会话级按需清单。独立演示默认开启。 |

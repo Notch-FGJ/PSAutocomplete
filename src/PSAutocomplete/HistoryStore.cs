@@ -148,7 +148,7 @@ internal sealed class HistoryStore
         }
         return matches;
     }
-    public List<string> Search(string query, int maxCount = 80)
+    public List<string> Search(string query, int maxCount = 80, IReadOnlySet<string>? excluded = null)
     {
         if (maxCount <= 0) return [];
         var prefix = new List<string>(); var substring = new List<string>(); var fuzzy = new List<string>();
@@ -165,7 +165,7 @@ internal sealed class HistoryStore
                 else if (_options.HistoryMatch == HistoryMatch.Fuzzy && fuzzy.Count < maxCount && Subsequence(query, item)) group = fuzzy;
                 else continue;
                 // Only retain identities of actual hits, never every entry scanned on a miss.
-                if (seen != null && !seen.Add(item)) continue;
+                if (excluded?.Contains(item) == true || (seen != null && !seen.Add(item))) continue;
                 group.Add(item);
                 if (prefix.Count == maxCount) return prefix;
             }
