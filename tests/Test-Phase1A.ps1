@@ -55,13 +55,19 @@ if ($ConsoleChild) {
             $line = [PSAutocomplete.Tests.Phase1B]::ReadFixture($file, $vt, '')
             if ($line -cne $expected) { throw "Empty-line arrow recall after clearing search (VT=$vt): [$line]" }
         }
-        foreach ($mode in 'Win32','VT') {
-            Set-PSAutocompleteOption @{ HistoryMode='Disabled'; InputMode=$mode; KeyMap=@{'Ctrl+G'='AcceptLine'} }
-            [Console]::WriteLine("P2_MODULE_READY_$mode")
-            $line = PSConsoleHostReadLine
-            if ($line -cne 'module-line' -or [Console]::ReadLine() -cne 'tail') { throw "Actual module hook lost text or type-ahead: $mode" }
-            [Console]::WriteLine("P2_MODULE_DONE_$mode")
-        }
+        # The demo normally forces UTF-8. Exercise a legacy host in this disposable console instead.
+        $savedOutput=[Console]::OutputEncoding; $inCp=[Console]::InputEncoding.CodePage; $pipeCp=$OutputEncoding.CodePage
+        try {
+            [Console]::OutputEncoding=[Text.Encoding]::GetEncoding(936)
+            foreach ($mode in 'Win32','VT') {
+                Set-PSAutocompleteOption @{ HistoryMode='Disabled'; InputMode=$mode; KeyMap=@{'Ctrl+G'='AcceptLine'} }
+                [Console]::WriteLine("P2_MODULE_READY_$mode")
+                $line = PSConsoleHostReadLine
+                if ($line -cne '现在 module-line🙂' -or [Console]::ReadLine() -cne 'tail') { throw "Actual module hook lost Unicode text or type-ahead: $mode" }
+                if ([Console]::OutputEncoding.CodePage -ne 936 -or [Console]::InputEncoding.CodePage -ne $inCp -or $OutputEncoding.CodePage -ne $pipeCp) { throw "Reader changed host encodings: $mode" }
+                [Console]::WriteLine("P2_MODULE_DONE_$mode")
+            }
+        } finally { [Console]::OutputEncoding=$savedOutput }
         & {
             Set-Alias -Scope Local fd Write-Output
             Set-PSAutocompleteOption @{HistoryMode='Disabled'; InputMode='VT'; KeyMap=@{}; SpecCompletion=$false; HistoryCompletion=$false}

@@ -103,6 +103,27 @@ internal sealed class ConsoleModeScope : IDisposable
         bool bWaitAll,
         uint dwMilliseconds);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool WriteConsoleW(nint output, string buffer, uint length, out uint written, nint reserved);
+
+    // Interactive frames are UTF-16 already. Console.Write may encode them through the
+    // host's legacy output code page (e.g. CP936), replacing emoji before ConPTY sees them.
+    internal static void WriteFrame(string frame)
+    {
+        nint output = GetStdHandle(StdOutputHandle);
+        for (int offset = 0; offset < frame.Length;)
+        {
+            // Finalizing a large paste can exceed one screen. Bound each native request,
+            // keeping both UTF-16 units of a scalar together at the chunk boundary.
+            int count = Math.Min(16 * 1024, frame.Length - offset);
+            if (offset + count < frame.Length && char.IsSurrogatePair(frame[offset + count - 1], frame[offset + count])) count--;
+            if (!WriteConsoleW(output, frame.Substring(offset, count), (uint)count, out uint written, 0))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if (written == 0 || written > count) throw new IOException("WriteConsoleW returned an invalid character count.");
+            offset += (int)written;
+        }
+    }
+
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern bool ReadConsoleOutputW(nint handle, [Out] uint[] cells, ConsoleCoord size, ConsoleCoord start, ref ConsoleRect rect);
 

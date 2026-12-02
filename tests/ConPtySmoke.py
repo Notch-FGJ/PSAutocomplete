@@ -127,8 +127,16 @@ def main():
             expect('P2_MODULE_READY_' + mode)
             if mode == 'VT':
                 expect('\x1b[?2004h')
-            proc.write('module-line\x07tail\r')  # Remapped Ctrl+G submits without eating Console.ReadLine's tail.
-            expect('P2_MODULE_DONE_' + mode)
+            # Delete a flag backward, a toned hand forward, and the ZWJ family backward, between ASCII neighbors.
+            back = '\x7f' if mode == 'VT' else '\x1b[8;14;8;1;0;1_\x1b[8;14;8;0;0;1_'
+            proc.write('现在 module-👨‍👩‍👧‍👦👍🏽🇨🇳line🙂')
+            expect('👨‍👩‍👧‍👦👍🏽🇨🇳line🙂')  # Actual terminal output while editing under CP936, not just the returned string.
+            proc.write('\x1b[D' * 5 + back + '\x1b[D\x1b[3~' + back)
+            expect('module-line🙂')
+            proc.write('\x07tail\r')
+            final = expect('P2_MODULE_DONE_' + mode)
+            if 'module-line?' in final:
+                raise RuntimeError(f'CP936 replaced emoji during final painting ({mode})')
         expect('P4_ALIAS_READY')
         expect('\x1b[?2004h')
         proc.write('fd -NoEn')
@@ -206,7 +214,7 @@ def main():
         Thread(target=lambda: exit_code.put(proc.wait()), daemon=True).start()
         if exit_code.get(timeout=6) != 0:
             raise RuntimeError('Private pwsh did not exit successfully')
-        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks preserve cooked tail; shrink/grow preserve prompt, draft and caret; spec path (including quotes), dynamic values and two-tier latency')
+        print('PASS Windows ConPTY: Win32 keys + type-ahead + cancellation; VT bracketed paste + undo/redo + cooked tail + multiline recall; inline recall; both module hooks paint Unicode under CP936, delete whole graphemes and preserve cooked tail; shrink/grow preserve prompt, draft and caret; spec path (including quotes), dynamic values and two-tier latency')
     finally:
         proc.close(force=True)
 

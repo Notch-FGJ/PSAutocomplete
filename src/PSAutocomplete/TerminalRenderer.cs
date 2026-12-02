@@ -209,7 +209,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         {
             _originRow=unscrolled; _unresolved=(w,h); NeedsResizeRetry=true; return false;
         }
-        Console.Write(frame);
+        ConsoleModeScope.WriteFrame(frame);
         Remember(buffer,layout,row,col,skip,visible,plain);
         return _firstGridBodyLine < menuCount;
     }
@@ -274,7 +274,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         }
         MoveTo(sb, layout.Position(buffer.Length).Col, physical);
         if (writeNewLine) sb.Append("\r\n");
-        Console.Write(sb.Append(ShowCursor).Append(EndSync).ToString());
+        ConsoleModeScope.WriteFrame(sb.Append(ShowCursor).Append(EndSync).ToString());
     }
 
     internal List<string> BuildMenuLines(MenuState menu, bool isBusy, int winW, int winH, int availableRows, string filter, bool showHistory)
