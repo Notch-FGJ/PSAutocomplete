@@ -60,16 +60,29 @@ jobs:
           if ((Get-FileHash $zip).Hash -ne 'd2f952ebdbf24386cb8923553aa58e41a846db35a6155ea04c58142a4b16dbb7') { throw 'PowerShell download hash mismatch' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $dir >> $env:GITHUB_PATH
-      - name: Report the host's recovery-probe candidates
+      - name: Provision official CLI completion fixtures (no Docker daemon)
         run: |
-          $env:PSModulePath = Join-Path $env:RUNNER_TEMP 'psac-pwsh/Modules'
-          & (Join-Path $env:RUNNER_TEMP 'psac-pwsh/pwsh.exe') -NoProfile -Command '[Management.Automation.CommandCompletion]::CompleteInput("Get-Ch",6,$null).CompletionMatches.ListItemText | Select-Object -First 5'
+          $tools = New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'adapter-tools')
+          function Install-Cli($url, $sha, $member, $name) {
+            $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+            Invoke-WebRequest $url -OutFile $zip
+            if ((Get-FileHash $zip).Hash -ne $sha) { throw "Unexpected $name archive" }
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+            try { [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($member), (Join-Path $tools "$name.exe")) } finally { $archive.Dispose() }
+          }
+          Install-Cli 'https://download.docker.com/win/static/stable/x86_64/docker-29.8.2.zip' 'e8a956a1f117764dd79f6b1964eca0bb451088fe2db5ecce93ed0e01e5d814b3' 'docker/docker.exe' 'docker'
+          Install-Cli 'https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-pc-windows-msvc.zip' '124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a' 'ripgrep-15.1.0-x86_64-pc-windows-msvc/rg.exe' 'rg'
+          Copy-Item (Get-Command uv.exe).Source $tools
+          $tools.FullName >> $env:GITHUB_PATH
       - name: Build and exercise editor, native providers and module lifecycle
         working-directory: source
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           # Hosted images have extra (e.g. Chocolatey) commands/modules. Keep the portable shell's module catalog reproducible.
           $env:PSModulePath = Join-Path $env:RUNNER_TEMP 'psac-pwsh/Modules'
+          # Exercise a known CLI matrix rather than silently varying it with the runner image.
+          $env:PATH = @((Join-Path $env:RUNNER_TEMP 'adapter-tools'),(Join-Path $env:RUNNER_TEMP 'psac-pwsh'),(Split-Path (Get-Command dotnet.exe).Source),(Split-Path (Get-Command git.exe).Source),"$env:SystemRoot/System32",$env:SystemRoot) -join ';'
+          foreach ($cli in 'uv','rg','docker','dotnet') { & "$cli.exe" --version }
           foreach ($script in 'Test-Phase1A','Test-Module','Test-NativeAdapters') {
             & (Join-Path $env:RUNNER_TEMP 'psac-pwsh/pwsh.exe') -NoProfile -File "./tests/$script.ps1"
           }
