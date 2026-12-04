@@ -83,8 +83,12 @@ public static class Phase1A
                 var opts = new EditorOptions { EnterBehaviorWhenSelected=EnterBehavior.ConfirmAndExecute };
                 e=new(h,options:opts); Type(e,"x"); e.Apply(Pending(e,"a","b","c")); Press(e,Down); State(e,"a",true);
                 e.HandleKey(Key(Enter,'\r',alt:true),out _); e.HandleKey(Key(Enter,'\r',ctrl:true),out _);
-                e.HandleKey(Key(Tab,'\t',ctrl:true),out _); State(e,"a",true);
+                e.HandleKey(Key(Tab,'\t',ctrl:true),out _);
+                e.HandleKey(Key(Up,ctrl:true),out _); e.HandleKey(Key(Up,alt:true),out _);
+                e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"a",true);
                 Press(e,Tab,shift:true); State(e,"c",true); Press(e,Tab,shift:true); State(e,"b",true); Press(e,Esc); State(e,"x");
+                e.HandleKey(Key(Up,ctrl:true),out _); Check(e.Menu.Mode != MenuMode.HistoryList,"Ctrl+Up opened history");
+                e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"x");
                 opts = new EditorOptions { KeyMap=new(){["Ctrl+Enter"]="AcceptLine",["Ctrl+J"]="Ignore"} }; opts.Validate();
                 e=new(h,options:opts); Type(e,"bound"); e.HandleKey(Key(Enter,'\n',ctrl:true),out _);
                 Check(e.SubmittedLine=="bound","explicit physical chord did not win");

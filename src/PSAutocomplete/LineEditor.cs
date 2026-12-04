@@ -298,7 +298,8 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         // Resolve explicit KeyMap bindings first. Unbound modifiers must not fall through
         // to submit/confirm/navigation. Ctrl+Enter reported as LF is the Ctrl+J newline alias.
         if ((vk == 0x0D && (key.Alt || (ctrl && (shift || key.UnicodeChar != '\n')))) ||
-            (vk == 0x09 && (key.Ctrl || key.Alt))) return;
+            (vk is 0x09 or 0x1B or 0x26 or 0x28 && (key.Ctrl || key.Alt)) ||
+            (vk is 0x23 or 0x24 or 0x25 or 0x27 or 0x08 or 0x2E && key.Alt)) return;
         if (vk is not (0x26 or 0x28)) _goalColumn = null;
         if (char.IsControl(key.UnicodeChar) || key.Ctrl || key.Alt)
         {
