@@ -233,16 +233,17 @@ public static class Phase1A
 
     // The driver waits for the actual completer to start, not for a guessed delay.
     public static void CancelRunning(ManualResetEventSlim entered) => CancelOnSignal(entered.WaitHandle, null);
-    public static void CancelOnSignal(WaitHandle entered, NativeAdapterSession? adapters)
+    public static void CancelOnSignal(WaitHandle entered, NativeAdapterSession? adapters, string command = "dotnet")
     {
         using var engine = new CompletionEngine(adapters: adapters);
         var driver = Task.Run(() =>
         {
             try
             {
-                engine.Request("dotnet phase1a", 14, 1);
+                string first = command + " phase1a", second = command + " fresh";
+                engine.Request(first, first.Length, 1);
                 Check(entered.WaitOne(TimeSpan.FromSeconds(5)), "slow provider did not start");
-                engine.Request("dotnet fresh", 12, 2);
+                engine.Request(second, second.Length, 2);
             }
             finally { engine.SignalShutdown(); }
         });

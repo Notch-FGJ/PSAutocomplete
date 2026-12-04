@@ -98,7 +98,7 @@ try {
     "PASS adapter opt-in, atomic conflict, empty named provider, later owner and $($tested.Count) installed CLIs: $(($tested | Sort-Object) -join ', ')"
 } finally { if (Get-Module PSAutocomplete) { Remove-Module PSAutocomplete } }
 
-# A fixed local generator runs via the installed dotnet host and this pwsh.dll. It never reads
+# A fixed local generator runs via pwsh.exe (compatible with MSI, ZIP and Store installs). It never reads
 # user history, credentials or profiles. A named event synchronizes cancellation with its actual start.
 $dir=[IO.Directory]::CreateTempSubdirectory('psac-adapter-').FullName
 $worker=Join-Path $dir 'NativeAdapterWorker.ps1'; $catalog=Join-Path $dir 'NativeAdapters.json'
@@ -119,7 +119,7 @@ try {
         @'
 $env:PSAC_ADAPTER_FIXTURE='only in child'
 function Get-PSACFixtureValue { 'from-private-helper' }
-Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName pwsh -ScriptBlock {
     param($word)
     if ($word -eq 'fail') { throw 'single query failure' }
     if ($word -eq 'ctx') { $env:PSAC_ADAPTER_TEST_CONTEXT; return }
@@ -129,38 +129,38 @@ Register-ArgumentCompleter -Native -CommandName dotnet -ScriptBlock {
 '@
     }
     [IO.File]::WriteAllText($generator,$body.ToString())
-    $argv=@((Join-Path $PSHOME 'pwsh.dll'),'-NoLogo','-NoProfile','-NonInteractive','-File',$generator,$countFile,$modeFile,$pidFile,$eventName)
-    $entries=@(@{name='dotnet';kind='Script';arguments=$argv;source='test fixture'},@{name='psac-missing-test-cli';kind='Dotnet';source='test fixture'})
+    $argv=@('-NoLogo','-NoProfile','-NonInteractive','-File',$generator,$countFile,$modeFile,$pidFile,$eventName)
+    $entries=@(@{name='pwsh';kind='Script';arguments=$argv;source='test fixture'},@{name='psac-missing-test-cli';kind='Dotnet';source='test fixture'})
     [IO.File]::WriteAllText($catalog,(ConvertTo-Json -InputObject $entries -Depth 4)); [IO.File]::WriteAllText($modeFile,'ok')
     $global:psacFixture=[PSAutocomplete.EditorSession]::new($dir,$ExecutionContext,{param($w,$a,$p) $global:psacFixture.Adapters.Complete($w,$a,$p,$ExecutionContext)})
     $global:psacFixture.Configure('{"AutoLoadNativeCompleters":true}'); $global:psacFixture.SetReaderEnabled($true)
     function Cycle { $global:psacFixture.SetReaderEnabled($false); $global:psacFixture.SetReaderEnabled($true) }
-    function FixtureState([string]$name='dotnet') { ($global:psacFixture.Adapters.List() | Where-Object Name -eq $name).State }
+    function FixtureState([string]$name='pwsh') { ($global:psacFixture.Adapters.List() | Where-Object Name -eq $name).State }
     function ChildGone {
         $p=Get-Process -Id ([int][IO.File]::ReadAllText($pidFile)) -ErrorAction Ignore
         return !$p -or $p.WaitForExit(2000)
     }
     $null=Values 'psac-missing-test-cli arg'; Check ((FixtureState 'psac-missing-test-cli') -eq 'Missing') 'Missing executable not cached'
-    foreach($q in 'dotnet abc','dotnet def') { Check ('from-private-helper' -in (Values $q)) 'Cached module helper lost its scope' }
+    foreach($q in 'pwsh abc','pwsh def') { Check ('from-private-helper' -in (Values $q)) 'Cached module helper lost its scope' }
     Check ([IO.File]::ReadAllLines($countFile).Length -eq 1 -and !$env:PSAC_ADAPTER_FIXTURE -and !(Get-Command Get-PSACFixtureValue -ErrorAction Ignore)) 'Generator re-ran or leaked worker state'
-    Check ('from-private-helper' -notin (Values "dotnet 'team@host' abc") -and (FixtureState) -eq 'Loaded') 'Passed protected input to an opaque script provider'
-    $null=Values 'dotnet fail'; Check ((FixtureState) -eq 'QueryFailed' -and 'from-private-helper' -in (Values 'dotnet recovered')) 'Transient query failure poisoned provider'
+    Check ('from-private-helper' -notin (Values "pwsh 'team@host' abc") -and (FixtureState) -eq 'Loaded') 'Passed protected input to an opaque script provider'
+    $null=Values 'pwsh fail'; Check ((FixtureState) -eq 'QueryFailed' -and 'from-private-helper' -in (Values 'pwsh recovered')) 'Transient query failure poisoned provider'
     Push-Location -LiteralPath $dir
-    try { Check ($dir -in (Values 'dotnet cwd') -and [IO.File]::ReadAllLines($countFile).Length -eq 1) 'Worker location stale or caused regeneration' }
+    try { Check ($dir -in (Values 'pwsh cwd') -and [IO.File]::ReadAllLines($countFile).Length -eq 1) 'Worker location stale or caused regeneration' }
     finally { Pop-Location }
-    $env:PSAC_ADAPTER_TEST_CONTEXT='current-context'; Check ('current-context' -in (Values 'dotnet ctx') -and [IO.File]::ReadAllLines($countFile).Length -eq 2) 'Worker queried a stale host environment'
-    Cycle; [IO.File]::WriteAllText($modeFile,'bad'); $null=Values 'dotnet abc'; $null=Values 'dotnet def'
+    $env:PSAC_ADAPTER_TEST_CONTEXT='current-context'; Check ('current-context' -in (Values 'pwsh ctx') -and [IO.File]::ReadAllLines($countFile).Length -eq 2) 'Worker queried a stale host environment'
+    Cycle; [IO.File]::WriteAllText($modeFile,'bad'); $null=Values 'pwsh abc'; $null=Values 'pwsh def'
     Check ((FixtureState) -eq 'Failed' -and [IO.File]::ReadAllLines($countFile).Length -eq 3) 'Invalid generator not cached'
-    Cycle; [IO.File]::WriteAllText($modeFile,'slow'); $t=[Diagnostics.Stopwatch]::StartNew(); $null=Values 'dotnet slow'
+    Cycle; [IO.File]::WriteAllText($modeFile,'slow'); $t=[Diagnostics.Stopwatch]::StartNew(); $null=Values 'pwsh slow'
     Check ((FixtureState) -eq 'TimedOut' -and $t.Elapsed.TotalSeconds -lt 12 -and (ChildGone)) 'Timed-out generator or descendant still running'
     Cycle; $null=$entered.Reset()
     $context=[Runtime.Loader.AssemblyLoadContext]::GetLoadContext([PSAutocomplete.Reader].Assembly)
     $dll=[IO.File]::OpenRead((Join-Path $PSScriptRoot 'bin/Release/net10.0/PSAutocomplete.Tests.dll'))
     try { $null=$context.LoadFromStream($dll) } finally { $dll.Dispose() }
-    [PSAutocomplete.Tests.Phase1A]::CancelOnSignal($entered,$global:psacFixture.Adapters)
+    [PSAutocomplete.Tests.Phase1A]::CancelOnSignal($entered,$global:psacFixture.Adapters,'pwsh')
     Check ((FixtureState) -ne 'TimedOut' -and (ChildGone)) 'Prompt cancellation left a descendant or poisoned the cache'
-    [IO.File]::WriteAllText($modeFile,'ok'); Check ('from-private-helper' -in (Values 'dotnet resumed')) 'Canceled prompt could not restart'
-    $global:psacFixture.SetReaderEnabled($false); Check ('from-private-helper' -notin (Values 'dotnet bu')) 'Disabled provider remained registered in host'
+    [IO.File]::WriteAllText($modeFile,'ok'); Check ('from-private-helper' -in (Values 'pwsh resumed')) 'Canceled prompt could not restart'
+    $global:psacFixture.SetReaderEnabled($false); Check ('from-private-helper' -notin (Values 'pwsh bu')) 'Disabled provider remained registered in host'
     'PASS missing/malformed negative cache, one generator per session, helper isolation, current directory/environment, deadline, process-tree cancellation and reuse'
 } finally {
     if ($global:psacFixture) { $global:psacFixture.SetReaderEnabled($false); $global:psacFixture.Adapters.Dispose() }
