@@ -50,6 +50,27 @@ public static class Phase2
                 Check(list.Contains("Completions") && list.Contains(" > go recent") && e.Menu.GridColumns == 1 && e.Menu.GetSelectedHistory() == "go recent", "passive grid stole history focus");
                 Type(e,"X"); Check(!Draw().Contains("Completions"), "stale passive grid after edit");
             });
+            Run("Hidden panel headers use no rows in either focus and leave navigation and tooltips intact", () =>
+            {
+                foreach (var layout in Enum.GetValues<LayoutMode>())
+                {
+                    var o = Options("""{"ShowPanelHeaders":false,"MaxRows":2,"MaxColumns":1}"""); o.LayoutMode=layout;
+                    bool stacked=layout==LayoutMode.StackedSections;
+                    var e=new LineEditor(h,options:o); Type(e,"go"); var pending=Pending(e);
+                    e.Apply(pending with { Items=[new("gone","gone","detail",CompletionResultType.Command),new("going","going","",CompletionResultType.Command)] });
+                    var renderer=new TerminalRenderer(o,h);
+                    string[] Draw(int rows)=>renderer.BuildMenuLines(e.Menu,false,70,30,rows,e.FilterText,e.ShowSecondaryHistory)
+                        .Select(s=>TextWidth.WithoutSgr(s).Trim()).ToArray();
+                    Check(Draw(1).SequenceEqual(["gone"]),"one row should show the focused completion");
+                    Check(Draw(2).SequenceEqual(stacked ? ["go recent","gone"] : new[]{"gone","going"}),"extra header or wrong row budget");
+                    Press(e,Down); State(e,"gone",true); var lines=Draw(3);
+                    Check(lines.Length==3 && lines[^1].Contains("detail"),"hidden header suppressed the tooltip");
+                    Press(e,'R',true); State(e,"go");
+                    Check(Draw(1).SequenceEqual(["go recent"]) && Draw(2).SequenceEqual(stacked ? ["go recent","gone"] : new[]{"go recent","go old"}),"wrong history-focus row budget");
+                    Press(e,Down); Press(e,Down); State(e,"go old",true); Check(Draw(1).Single().Contains("go old"),"selected history scrolled out of view");
+                    Type(e,"!"); Check(e.Menu.Mode==MenuMode.HistoryList && Draw(3).Length==0,"empty history drew a placeholder or left filtering mode");
+                }
+            });
             Run("Long history labels leave mixed grid columns to regular candidates, with useful suffixes", () =>
             {
                 const string query = "git st";

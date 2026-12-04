@@ -110,6 +110,7 @@ internal sealed class EditorOptions
     public int MaxRows { get; set; } = 8;
     public int MaxColumns { get; set; } = 6;
     public int MaxColumnWidth { get; set; } = 36;
+    public bool ShowPanelHeaders { get; set; } = true;
     public bool ShowHints { get; set; } = true;
     public bool ShowTooltips { get; set; } = true;
     public Theme Theme { get; set; }

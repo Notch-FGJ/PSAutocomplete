@@ -119,7 +119,8 @@ Remove-Module PSAutocomplete                                  # 已启用时也�
 | EnterBehaviorWhenSelected | `Confirm`（默认只确认）、`ConfirmAndExecute`（确认并提交）、`ExecuteHistoryOnly`（只对历史项直接执行）。默认 Tab 对应的 `Complete` 动作始终不执行。 |
 | LiveInsertOnNavigate / AutoAppendDirectorySeparator | 默认均开启；前者关闭时方向键只高亮，确认时才替换；后者控制目录补全的自动分隔符。开启时，带引号的目录会把分隔符和光标放在闭引号内，确认后可继续补子项；文件不加分隔符。 |
 | LayoutMode | `SinglePaneSwitch`（默认）或 `StackedSections`。叠放时上方简短历史、下方补全；按 Ctrl+R 切换操作区。焦点区已有的整行历史不在只读区重复展示；只读区没有剩余候选时不占行，空间不足时优先保留焦点区。 |
-| MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。混合网格按普通补全项定列宽；只有历史项时按历史定宽。过长的历史标签可省略共同前缀（左侧 `…`，ASCII 模式为 `<`），预览和确认始终使用完整原文。ShowHints / ShowTooltips 分别控制提示和详情。 |
+| MaxRows / MaxColumns / MaxColumnWidth | 面板正文行上限 1–40（默认 8）、列上限 1–16（6）、单列内容宽 8–120（36），仍受窗口尺寸约束。混合网格按普通补全项定列宽；只有历史项时按历史定宽。过长的历史标签可省略共同前缀（左侧 `…`，ASCII 模式为 `<`），预览和确认始终使用完整原文。 |
+| ShowPanelHeaders / ShowHints / ShowTooltips | 默认均为 `$true`。`Set-PSAutocompleteOption @{ ShowPanelHeaders = $false }` 隐藏 Completions 和 History 整行标题（含条目数、快捷键和横线），不占空行。仅关闭 `ShowHints` 则保留标题和数量；`ShowTooltips` 单独控制选中项详情。 |
 | Theme / GlyphMode / Colors | `CatppuccinMocha`（默认）、`TokyoNight`、`Terminal16`；装饰符号 `Unicode`（默认）、`Ascii` 或 `NerdFont`。可用 `#RRGGBB` 覆盖角色，例如 `@{Colors=@{Command='#66BBFF'; SelectionBackground='#303040'}}`。完整角色见 [Palette.cs](src/PSAutocomplete/Palette.cs)。不会更改终端主题。 |
 | SpecCompletion / HistoryCompletion / NativeCompletion | 三个补全源开关，默认全开。HistoryCompletion 仅控制普通补全网格的历史快候选，不改变 Ctrl+R、↑ 回溯或历史保存。关闭 NativeCompletion 同时关闭宿主路径 / 动态补全。 |
 | AutoLoadNativeCompleters | 正式模块默认 `false`；设为 `true` 时，在 NativeCompletion 打开的情况下使用下方的会话级按需清单。独立演示默认开启。 |
