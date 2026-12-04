@@ -9,6 +9,10 @@
 
 ---
 
+![终端网格演示：输入 git 后筛选 status / stash，方向键预览，Esc 恢复，Tab 确认参数](docs/assets/completion-grid.gif)
+
+实录：`git st` → `↓` / `→` 预览 → `Esc` 恢复，再用 `Tab` 确认 `--short`，无需执行命令。
+
 ## 为什么需要 PSAutocomplete
 
 在 Windows / PowerShell 7 下，现有方案各有结构性取舍：
@@ -36,7 +40,14 @@
 
 ### 1. 获取模块
 
-`0.1.0` 首先以源码标签提供，尚无预编译 Release 压缩包。从标签构建：
+**预编译模块**：在 [0.1.0 Release](https://github.com/Notch-FGJ/PSAutocomplete/releases/tag/0.1.0) 的 Assets 中下载 `PSAutocomplete-0.1.0-win.zip`（不是 GitHub 自动生成的 Source code）。可将 `Get-FileHash ./PSAutocomplete-0.1.0-win.zip` 的 SHA-256 与同页 `.sha256` 比对。解压并导入：
+
+```powershell
+Expand-Archive ./PSAutocomplete-0.1.0-win.zip -DestinationPath ./modules
+Import-Module ./modules/PSAutocomplete/PSAutocomplete.psd1
+```
+
+**从源码构建**：
 
   ```powershell
   git clone --branch 0.1.0 https://github.com/Notch-FGJ/PSAutocomplete.git
