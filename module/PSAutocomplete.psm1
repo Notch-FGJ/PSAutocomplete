@@ -95,7 +95,7 @@ function Register-PSAutocompleteSpec {
     )
     if ($PSCmdlet.ParameterSetName -eq 'File') {
         $file = Get-Item -LiteralPath $Path
-        if ($file -isnot [IO.FileInfo] -or $file.Extension -ne '.json' -or $file.Length -gt 1MB) { throw 'Expected a CLI spec .json file of at most 1 MiB.' }
+        if ($file -isnot [IO.FileInfo] -or $file.Extension -ne '.json' -or $file.Length -gt 1MB) { throw 'Expected a CLI spec .json file (up to 1 MiB on disk / 256 Ki UTF-16 units).' }
         $json = [IO.File]::ReadAllText($file.FullName)
     } else { $json = ConvertTo-Json -InputObject $Spec -Depth 32 -Compress -WarningAction Stop }
     $script:session.RegisterSpec($json, $Force.IsPresent)
