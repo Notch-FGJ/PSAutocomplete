@@ -406,7 +406,10 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
                 : "↓/Tab select · ↑ history · Enter run";
             bool hints = options.ShowHints && !options.Bindings.HasCustom && focus != null;
             if (!options.LiveInsertOnNavigate) hint = hint.Replace("preview", "select");
-            if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) hint = hint.Replace("Tab/Enter confirm", "Tab confirm");
+            bool enterRuns = options.EnterBehaviorWhenSelected == EnterBehavior.ConfirmAndExecute ||
+                (options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly &&
+                 focus?.GetSelectedCompletion()?.ResultType == CompletionResultType.History);
+            if (enterRuns) hint = hint.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
             lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark}{(hints ? " · " + hint : "")} ", FgBlue, winW));
         }
 

@@ -35,6 +35,18 @@ public static class Phase2
                 foreach (char c in "\x1b\r") vt.Feed(Key(0,c),out _);
                 Check(!alt.Finished && alt.Menu.Mode != MenuMode.HistoryList, "legacy ESC CR ignored the bound Ctrl+Alt+M alias");
                 var stale = new LineEditor(h,options:options); Type(stale,"a"); stale.Apply(Pending(stale,"abc")); Type(stale,"b"); Press(stale,Tab); State(stale,"ab");
+                var hintOpts = Options("""{"EnterBehaviorWhenSelected":"ExecuteHistoryOnly"}""");
+                var hintEd = new LineEditor(h,options:hintOpts); Type(hintEd,"go");
+                var hintQ = Pending(hintEd) with { Items=[new("gone","gone","",CompletionResultType.Command),new("go recent","go recent","History",CompletionResultType.History,new(0,2))] };
+                hintEd.Apply(hintQ); var hintRenderer = new TerminalRenderer(hintOpts,h);
+                Press(hintEd,Down); string cmdHeader = TextWidth.WithoutSgr(hintRenderer.BuildMenuLines(hintEd.Menu,false,100,30,6,hintEd.FilterText,false)[0]);
+                Check(cmdHeader.Contains("Tab/Enter confirm"),"ExecuteHistoryOnly dropped Enter confirm for regular completion");
+                Press(hintEd,Right); string histHeader = TextWidth.WithoutSgr(hintRenderer.BuildMenuLines(hintEd.Menu,false,100,30,6,hintEd.FilterText,false)[0]);
+                Check(histHeader.Contains("Tab confirm / Enter run"),"ExecuteHistoryOnly missed Enter run for history item");
+                var execOpts = Options("""{"EnterBehaviorWhenSelected":"ConfirmAndExecute"}""");
+                var execEd = new LineEditor(h,options:execOpts); Type(execEd,"go"); execEd.Apply(Pending(execEd,"gone"));
+                Press(execEd,Down); string execHeader = TextWidth.WithoutSgr(new TerminalRenderer(execOpts,h).BuildMenuLines(execEd.Menu,false,100,30,6,execEd.FilterText,false)[0]);
+                Check(execHeader.Contains("Tab confirm / Enter run"),"ConfirmAndExecute missed Enter run hint");
             });
             Run("Stacked sections, focus, hints, colors, glyphs, row/column caps", () =>
             {
