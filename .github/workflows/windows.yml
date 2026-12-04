@@ -60,10 +60,16 @@ jobs:
           if ((Get-FileHash $zip).Hash -ne 'd2f952ebdbf24386cb8923553aa58e41a846db35a6155ea04c58142a4b16dbb7') { throw 'PowerShell download hash mismatch' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $dir >> $env:GITHUB_PATH
+      - name: Report the host's recovery-probe candidates
+        run: |
+          $env:PSModulePath = Join-Path $env:RUNNER_TEMP 'psac-pwsh/Modules'
+          & (Join-Path $env:RUNNER_TEMP 'psac-pwsh/pwsh.exe') -NoProfile -Command '[Management.Automation.CommandCompletion]::CompleteInput("Get-Ch",6,$null).CompletionMatches.ListItemText | Select-Object -First 5'
       - name: Build and exercise editor, native providers and module lifecycle
         working-directory: source
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          # Hosted images have extra (e.g. Chocolatey) commands/modules. Keep the portable shell's module catalog reproducible.
+          $env:PSModulePath = Join-Path $env:RUNNER_TEMP 'psac-pwsh/Modules'
           foreach ($script in 'Test-Phase1A','Test-Module','Test-NativeAdapters') {
             & (Join-Path $env:RUNNER_TEMP 'psac-pwsh/pwsh.exe') -NoProfile -File "./tests/$script.ps1"
           }

@@ -230,7 +230,9 @@ try {
     $global:LASTEXITCODE = 47
     [PSAutocomplete.Tests.Phase1A]::CancelRunning($global:providerEntered)
     if ($global:providerRanToEnd -or $global:LASTEXITCODE -ne 47) { throw 'Slow provider was not canceled cleanly' }
-    if ([PSAutocomplete.Reader]::RunCompletionProbes(@('Get-Ch'))[0] -notmatch 'Get-ChildItem') { throw 'Runspace did not recover' }
+    # The diagnostic prints only the first five labels; avoid unrelated Get-Ch* commands on CI hosts.
+    $recovered = [PSAutocomplete.Reader]::RunCompletionProbes(@('Get-ChildI'))
+    if ($recovered.Count -ne 1 -or $recovered[0] -notmatch ' -> [1-9]\d* matches \[[^\]]*\bGet-ChildItem\b') { throw "Runspace did not recover: $recovered" }
     'PASS in-flight cancellation, no stale publication, restored exit code and reusable runspace'
 } finally { $global:providerEntered.Dispose() }
 exit 0
