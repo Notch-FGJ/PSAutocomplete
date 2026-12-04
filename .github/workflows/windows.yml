@@ -1,0 +1,107 @@
+name: Windows CI and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build, test and release (run from main)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Select source (manual releases must use an existing version tag)
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = ''
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Dispatch releases from main' }
+            $tag = $env:INPUT_TAG
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') { $tag = $env:GITHUB_REF_NAME }
+          if ($tag -cnotmatch '^\d+\.\d+\.\d+$' -and ($tag -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch')) { throw 'Expected a numeric x.y.z version tag' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          $ref = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { "refs/tags/$tag" } else { $env:GITHUB_SHA }
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: automation
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          persist-credentials: false
+          path: source
+      - id: commit
+        run: '"sha=$(git -C source rev-parse HEAD)" >> $env:GITHUB_OUTPUT'
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: 0.11.8
+          enable-cache: false
+      - name: Provision the tested PowerShell baseline
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'pwsh.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'psac-pwsh'
+          Invoke-WebRequest https://github.com/PowerShell/PowerShell/releases/download/v7.6.7/PowerShell-7.6.7-win-x64.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'd2f952ebdbf24386cb8923553aa58e41a846db35a6155ea04c58142a4b16dbb7') { throw 'PowerShell download hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $dir >> $env:GITHUB_PATH
+      - name: Build and exercise editor, native providers and module lifecycle
+        working-directory: source
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($script in 'Test-Phase1A','Test-Module','Test-NativeAdapters') {
+            & (Join-Path $env:RUNNER_TEMP 'psac-pwsh/pwsh.exe') -NoProfile -File "./tests/$script.ps1"
+          }
+      - name: Win32 and VT ConPTY smoke
+        working-directory: source
+        env:
+          PYTHONIOENCODING: utf-8
+        run: uv run --no-project --python 3.12 --with pywinpty==3.1.2 python ./tests/ConPtySmoke.py
+      - name: Package verified binaries and MIT license
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: ./automation/scripts/Pack-Module.ps1 -SourceRoot ./source -OutputDirectory ./dist -ExpectedVersion $env:TAG
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: module
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: needs.verify.outputs.tag != '' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: module
+          path: dist
+      - name: Publish this tag without moving it or replacing an existing release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$COMMIT"
+          file="PSAutocomplete-$TAG-win.zip"
+          sha256sum -c "$file.sha256"
+          gh release create "$TAG" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --title "PSAutocomplete $TAG" --notes "Windows · PowerShell 7.6+. Extract the ZIP, then run \`Import-Module ./PSAutocomplete/PSAutocomplete.psd1\`. [Changelog](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md)."

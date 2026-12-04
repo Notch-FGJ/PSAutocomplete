@@ -173,4 +173,5 @@ uv run --no-project --with pywinpty python .\tests\ConPtySmoke.py --carapace C:\
    - `PSAutocomplete.dll`
    - `NativeAdapters.json`
    - `NativeAdapterWorker.ps1`
-4. 分发二进制前，执行 `Copy-Item ./LICENSE ./bin/Release/PSAutocomplete/LICENSE`，确认包内包含上述 5 个运行时文件和完整的 MIT 许可声明。跑完第 4 节测试后再打包；仅推送源码标签时不生成 Release 附件。
+4. 本地打包：测试通过后运行 `./scripts/Pack-Module.ps1 -SourceRoot . -OutputDirectory ./dist -ExpectedVersion 0.1.0`（换成实际版本，使用空输出目录）。ZIP 包含一个 `PSAutocomplete/` 目录、上述 5 个文件及完整 MIT 许可证；脚本逐文件校验并输出 `.sha256`。
+5. [Windows CI and release](../.github/workflows/windows.yml) 在 PR 和 `main` 推送时构建、跑回放/模块/适配器与 Win32/VT ConPTY 测试并保存 ZIP，不发布。推送 `x.y.z` 标签时，通过相同检查后自动创建 GitHub Release。已有标签可从 `main` 手动补发：`gh workflow run windows.yml --ref main -f tag=0.1.0`。打包目标始终是该标签的提交，不移动标签、不覆盖已发布版本。
