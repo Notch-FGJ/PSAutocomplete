@@ -33,13 +33,21 @@ WriteConsoleW (VT 同步帧)
 
 ```text
 PSAutocomplete/
-├── README.md                      # 面向最终用户的安装、交互与配置文档
+├── .github/workflows/windows.yml  # Windows CI 验证与版本标签自动发布
+├── README.md                      # 面向最终用户的项目首页与快速开始
 ├── CHANGELOG.md                   # 版本变更记录
 ├── LICENSE                        # MIT 许可证
+├── install.ps1                    # 一键下载、校验 SHA-256 并安装到 PSModulePath 的脚本
 ├── Start-Poc.ps1                  # 变更检测 -> dotnet build -> 启动无 profile 沙盒 pwsh
 ├── Host.ps1                       # 仅在沙盒演示中设置 UTF-8、演示提示符和按需 CLI 适配器
 ├── docs/
-│   └── DEVELOPMENT.md             # 本文档：架构、构建、测试与发布说明
+│   ├── CONFIGURATION.md           # 完整快捷键、Win32/VT 输入差异与全量配置参考
+│   ├── COMPLETION.md              # 两阶段补全机制、CLI Spec v1 契约与 36 个原生适配器说明
+│   ├── DEVELOPMENT.md             # 本文档：架构、构建、测试与发布说明
+│   └── assets/completion-grid.gif # README 演示动画
+├── scripts/
+│   ├── Pack-Module.ps1            # 打包与校验 Release ZIP 和 .sha256
+│   └── New-ReleaseNotes.ps1       # 从 CHANGELOG.md 提取版本说明并生成 GitHub Release Notes
 ├── examples/
 │   ├── compact.psd1               # 可直接加载的会话配置示例
 │   └── teamctl.json               # 声明式 CLI Spec JSON v1 示例

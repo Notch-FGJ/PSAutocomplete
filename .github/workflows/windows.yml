@@ -94,7 +94,12 @@ jobs:
       - name: Package verified binaries and MIT license
         env:
           TAG: ${{ steps.target.outputs.tag }}
-        run: ./automation/scripts/Pack-Module.ps1 -SourceRoot ./source -OutputDirectory ./dist -ExpectedVersion $env:TAG
+          REPO: ${{ github.repository }}
+        run: |
+          ./automation/scripts/Pack-Module.ps1 -SourceRoot ./source -OutputDirectory ./dist -ExpectedVersion $env:TAG
+          if ($env:TAG) {
+            ./automation/scripts/New-ReleaseNotes.ps1 -ChangelogPath ./source/CHANGELOG.md -Version $env:TAG -Repository $env:REPO -OutputPath ./dist/release-notes.md
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: module
@@ -123,4 +128,5 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$COMMIT"
           file="PSAutocomplete-$TAG-win.zip"
           sha256sum -c "$file.sha256"
-          gh release create "$TAG" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --title "PSAutocomplete $TAG" --notes "Windows · PowerShell 7.6+. Extract the ZIP, then run \`Import-Module ./PSAutocomplete/PSAutocomplete.psd1\`. [Changelog](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md)."
+          test -s release-notes.md
+          gh release create "$TAG" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --title "PSAutocomplete $TAG" --notes-file release-notes.md
