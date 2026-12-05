@@ -32,6 +32,11 @@ internal sealed record CompletionItem(string CompletionText, string ListItemText
         if (value[end-1] is '\\' or '/') return (value, end);
         return (value.Insert(end, "\\"), end + 1);
     }
+
+    internal bool ShouldAppendSpace(string inserted, int caret) =>
+        caret == inserted.Length && inserted.Length > 0
+        && ResultType is CompletionResultType.Command or CompletionResultType.ParameterName or CompletionResultType.ParameterValue or CompletionResultType.Text
+        && inserted[^1] is not (' ' or '\t' or '\n' or '=' or ':' or '\\' or '/' or '.' or ',' or ';' or '(' or '{' or '[');
 }
 
 internal sealed record CompletionSnapshot(long Revision, string InputText, int Cursor, int ReplacementIndex,

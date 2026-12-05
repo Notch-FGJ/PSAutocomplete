@@ -103,6 +103,8 @@ internal sealed class EditorOptions
     public bool AutoLoadNativeCompleters { get; set; }
     public InputMode InputMode { get; set; }
     public EnterBehavior EnterBehaviorWhenSelected { get; set; }
+    public bool SmartMultilineEnter { get; set; } = true;
+    public bool AutoAppendSpace { get; set; }
     public bool LiveInsertOnNavigate { get; set; } = true;
     public bool AutoAppendDirectorySeparator { get; set; } = true;
     public Dictionary<string, string> KeyMap { get; set; } = [];

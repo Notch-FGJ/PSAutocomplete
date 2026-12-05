@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using System.Management.Automation.Language;
 
 namespace PSAutocomplete;
 
@@ -114,9 +115,21 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private void Confirm(bool enter = false)
     {
         if (!Menu.HasSelection || (Menu.Mode == MenuMode.CompletionGrid && !CurrentGrid)) { UndoPreview(); return; }
+        var item = Menu.Mode == MenuMode.CompletionGrid ? Menu.GetSelectedCompletion() : null;
         bool execute = enter && (_options.EnterBehaviorWhenSelected == EnterBehavior.ConfirmAndExecute ||
-            (_options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly && (Menu.Mode == MenuMode.HistoryList || Menu.GetSelectedCompletion()?.ResultType == CompletionResultType.History)));
+            (_options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly && (Menu.Mode == MenuMode.HistoryList || item?.ResultType == CompletionResultType.History)));
         if (!_options.LiveInsertOnNavigate) Preview(confirm: true);
+        if (!execute && _options.AutoAppendSpace && item is not null)
+        {
+            var (inserted, caret) = item.Insertion(_options.AutoAppendDirectorySeparator);
+            if (item.ShouldAppendSpace(inserted, caret))
+            {
+                if (Buffer.Cursor < Buffer.Length && Buffer.Text[Buffer.Cursor] == ' ')
+                    Buffer.MoveRight();
+                else if (Buffer.Cursor == Buffer.Length || !char.IsWhiteSpace(Buffer.Text[Buffer.Cursor]))
+                    Buffer.Insert(" ");
+            }
+        }
         if (_origin is { } state && state.Text != Buffer.Text) _journal.Record(state);
         _origin = null;
         if (execute) { SubmittedLine = Buffer.Text; return; }
@@ -169,6 +182,17 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         _pickOnArrival = Pick.None;
         Menu.ForgetCompletions();
         Menu.ShowHistory(history.Search(Buffer.Text));
+    }
+
+    private static bool IsIncompleteInput(string text)
+    {
+        if (text.Length is 0 or > 65536 || string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            Parser.ParseInput(text, out _, out ParseError[] errors);
+            return errors.Any(e => e.IncompleteInput);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
     private void SelectCompletion(bool previous = false, bool confirmSingle = false)
@@ -344,7 +368,9 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         switch (vk)
         {
             case 0x0D: // Enter
-                if (Menu.HasSelection) Confirm(enter: true); else SubmittedLine = Buffer.Text;
+                if (Menu.HasSelection) Confirm(enter: true);
+                else if (_options.SmartMultilineEnter && IsIncompleteInput(Buffer.Text)) Paste("\n");
+                else SubmittedLine = Buffer.Text;
                 break;
             case 0x09: // BackTab previews the preceding item, never confirms.
                 if (shift) SelectCompletion(previous: true);

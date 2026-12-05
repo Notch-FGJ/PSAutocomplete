@@ -218,6 +218,48 @@ public static class Phase1A
                 Check(third.SubmittedLine == "two", "lost input after Enter");
                 foreach (char c in "CD") Check(ConsoleModeScope.ReadablePrefix([Rec(Key(c, ctrl:true)), batch[0]]) == 1, "read past Ctrl+" + c);
             });
+            Run("SmartMultilineEnter continues incomplete syntax and submits complete or disabled lines", () =>
+            {
+                foreach (string incomplete in new[] { "'unclosed", "\"unclosed", "if ($true) {", "Get-ChildItem |", "echo `" })
+                {
+                    var e = Editor(h, incomplete);
+                    Press(e, Enter);
+                    State(e, incomplete + "\n");
+                }
+                var block = Editor(h, "if ($true) {");
+                Press(block, Enter); Type(block, "1}"); Press(block, Enter);
+                Check(block.SubmittedLine == "if ($true) {\n1}", "completed multiline block did not submit");
+                var syntaxErr = Editor(h, "echo )"); Press(syntaxErr, Enter);
+                Check(syntaxErr.SubmittedLine == "echo )", "non-incomplete syntax error got trapped in multiline");
+                var raw = new LineEditor(h, options: new EditorOptions { SmartMultilineEnter = false });
+                Type(raw, "if ($true) {"); Press(raw, Enter);
+                Check(raw.SubmittedLine == "if ($true) {", "SmartMultilineEnter=false still inserted newline");
+            });
+            Run("AutoAppendSpace pads eligible confirmations once without breaking undo, = flags, dirs or execute", () =>
+            {
+                var o = new EditorOptions { AutoAppendSpace = true };
+                var e = new LineEditor(h, options: o); Type(e, "Get-Ch"); e.Apply(Pending(e, "Get-ChildItem"));
+                Press(e, Tab); State(e, "Get-ChildItem ");
+                Check(Pending(e).InputText == "Get-ChildItem ", "next-level completion not requested after auto space");
+                Press(e, 'Z', true); State(e, "Get-Ch");
+
+                // Trailing = option, directory, history, variable, and existing trailing space must not add space.
+                var eq = new LineEditor(h, options: o); Type(eq, "git --p");
+                var eqQ = Pending(eq) with { ReplacementIndex = 4, ReplacementLength = 3, Items = [new("--porcelain=", "--porcelain=", "", CompletionResultType.ParameterName)] };
+                eq.Apply(eqQ); Press(eq, Tab); State(eq, "git --porcelain=");
+
+                var dir = new LineEditor(h, options: o); Type(dir, "cd f");
+                var dirQ = Pending(dir) with { ReplacementIndex = 3, ReplacementLength = 1, Items = [new("foo", "foo", "", CompletionResultType.ProviderContainer)] };
+                dir.Apply(dirQ); Press(dir, Tab); State(dir, @"cd foo\");
+
+                var mid = new LineEditor(h, options: o); Type(mid, "git st --short"); Press(mid, 36); for (int i = 0; i < 6; i++) Press(mid, Right);
+                var midQ = Pending(mid) with { ReplacementIndex = 4, ReplacementLength = 2, Items = [new("status", "status", "", CompletionResultType.ParameterValue)] };
+                mid.Apply(midQ); Press(mid, Tab); State(mid, "git status --short", cursor: 11);
+
+                var exec = new LineEditor(h, options: new EditorOptions { AutoAppendSpace = true, EnterBehaviorWhenSelected = EnterBehavior.ConfirmAndExecute });
+                Type(exec, "Get-Ch"); exec.Apply(Pending(exec, "Get-ChildItem", "Get-Command"));
+                Press(exec, Down); Press(exec, Enter); Check(exec.SubmittedLine == "Get-ChildItem", "ConfirmAndExecute added trailing space");
+            });
             Run("Isolated history, exact whitespace/backticks and multiline records", () =>
             {
                 Check(HistoryStore.GetDefaultHistoryPath() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl"), "unexpected default history");

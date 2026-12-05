@@ -51,10 +51,12 @@ try {
         $rejected=$false; try { Set-PSAutocompleteOption $bad } catch { $rejected=$true }
         Check ($rejected -and $before -ceq (Get-PSAutocompleteOption | ConvertTo-Json -Depth 10 -Compress)) 'Invalid patch changed active configuration'
     }
-    Set-PSAutocompleteOption @{ InheritPSReadLineHistory=$false }
-    Check (-not (Get-PSAutocompleteOption).InheritPSReadLineHistory) 'InheritPSReadLineHistory toggle failed'
-    Set-PSAutocompleteOption @{ LayoutMode=$null; InheritPSReadLineHistory=$null }
-    Check ((Get-PSAutocompleteOption).LayoutMode -eq 'SinglePaneSwitch' -and (Get-PSAutocompleteOption).InheritPSReadLineHistory) 'Field reset failed'
+    Set-PSAutocompleteOption @{ InheritPSReadLineHistory=$false; SmartMultilineEnter=$false; AutoAppendSpace=$true }
+    $ux = Get-PSAutocompleteOption
+    Check ((-not $ux.InheritPSReadLineHistory) -and (-not $ux.SmartMultilineEnter) -and $ux.AutoAppendSpace) 'New UX options did not apply'
+    Set-PSAutocompleteOption @{ LayoutMode=$null; InheritPSReadLineHistory=$null; SmartMultilineEnter=$null; AutoAppendSpace=$null }
+    $resetUx = Get-PSAutocompleteOption
+    Check ($resetUx.LayoutMode -eq 'SinglePaneSwitch' -and $resetUx.InheritPSReadLineHistory -and $resetUx.SmartMultilineEnter -and (-not $resetUx.AutoAppendSpace)) 'Field reset failed'
     $ps=[powershell]::Create(); try {
         $otherTheme=$ps.AddScript('param($p) Import-Module $p; (Get-PSAutocompleteOption).Theme; Remove-Module PSAutocomplete').AddArgument($manifest).Invoke()
         Check (-not $ps.HadErrors -and $otherTheme[0] -eq 'CatppuccinMocha' -and (Get-PSAutocompleteOption).Theme -eq 'Terminal16') 'Runspaces shared options'
