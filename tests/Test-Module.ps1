@@ -47,16 +47,16 @@ try {
     Check ($o.Theme -eq 'Terminal16' -and $o.LayoutMode -eq 'StackedSections' -and $o.KeyMap['Ctrl+G'] -eq 'History' -and $o.Colors.Command -eq '#123456' -and $o.SkipCommands.Count -eq 1) 'File config did not merge by field'
     $o.KeyMap.Clear(); Check ((Get-PSAutocompleteOption).KeyMap.Count -eq 1) 'Get exposed live mutable options'
     $before = (Get-PSAutocompleteOption | ConvertTo-Json -Depth 10 -Compress)
-    foreach ($bad in @(@{Theme='missing'},@{Unknown=1},@{MaxRows=0;Theme='TokyoNight'},@{KeyMap=@{A='History'}},@{Colors=@{Text='red'}},@{SkipCommands=@('[')},@{HistoryPath='ConsoleHost_history.txt'},@{InlinePrediction='Invalid'})) {
+    foreach ($bad in @(@{Theme='missing'},@{Unknown=1},@{MaxRows=0;Theme='TokyoNight'},@{KeyMap=@{A='History'}},@{Colors=@{Text='red'}},@{SkipCommands=@('[')},@{HistoryPath='ConsoleHost_history.txt'},@{InlinePrediction='Invalid'},@{TabBehavior='Invalid'})) {
         $rejected=$false; try { Set-PSAutocompleteOption $bad } catch { $rejected=$true }
         Check ($rejected -and $before -ceq (Get-PSAutocompleteOption | ConvertTo-Json -Depth 10 -Compress)) 'Invalid patch changed active configuration'
     }
-    Set-PSAutocompleteOption @{ InheritPSReadLineHistory=$false; SmartMultilineEnter=$false; InlinePrediction='None'; AutoAppendSpace=$true; KeyMap=@{'Alt+L'='AcceptSuggestion'; 'Ctrl+F'='AcceptSuggestionWord'} }
+    Set-PSAutocompleteOption @{ InheritPSReadLineHistory=$false; SmartMultilineEnter=$false; InlinePrediction='None'; AutoAppendSpace=$true; TabBehavior='Cycle'; KeyMap=@{'Ctrl+A'='SelectAll'; 'Ctrl+L'='ClearScreen'; 'PageUp'='PageUp'; 'PageDown'='PageDown'; 'Alt+L'='AcceptSuggestion'; 'Ctrl+F'='AcceptSuggestionWord'} }
     $ux = Get-PSAutocompleteOption
-    Check ((-not $ux.InheritPSReadLineHistory) -and (-not $ux.SmartMultilineEnter) -and $ux.InlinePrediction -eq 'None' -and $ux.AutoAppendSpace -and $ux.KeyMap['Alt+L'] -eq 'AcceptSuggestion') 'New UX options did not apply'
-    Set-PSAutocompleteOption @{ LayoutMode=$null; InheritPSReadLineHistory=$null; SmartMultilineEnter=$null; InlinePrediction=$null; AutoAppendSpace=$null }
+    Check ((-not $ux.InheritPSReadLineHistory) -and (-not $ux.SmartMultilineEnter) -and $ux.InlinePrediction -eq 'None' -and $ux.AutoAppendSpace -and $ux.TabBehavior -eq 'Cycle' -and $ux.KeyMap['Ctrl+A'] -eq 'SelectAll') 'New UX options or KeyMap actions did not apply'
+    Set-PSAutocompleteOption @{ LayoutMode=$null; InheritPSReadLineHistory=$null; SmartMultilineEnter=$null; InlinePrediction=$null; AutoAppendSpace=$null; TabBehavior=$null }
     $resetUx = Get-PSAutocompleteOption
-    Check ($resetUx.LayoutMode -eq 'SinglePaneSwitch' -and $resetUx.InheritPSReadLineHistory -and $resetUx.SmartMultilineEnter -and $resetUx.InlinePrediction -eq 'History' -and (-not $resetUx.AutoAppendSpace)) 'Field reset failed'
+    Check ($resetUx.LayoutMode -eq 'SinglePaneSwitch' -and $resetUx.InheritPSReadLineHistory -and $resetUx.SmartMultilineEnter -and $resetUx.InlinePrediction -eq 'History' -and (-not $resetUx.AutoAppendSpace) -and $resetUx.TabBehavior -eq 'Confirm') 'Field reset failed for UX options'
     $ps=[powershell]::Create(); try {
         $otherTheme=$ps.AddScript('param($p) Import-Module $p; (Get-PSAutocompleteOption).Theme; Remove-Module PSAutocomplete').AddArgument($manifest).Invoke()
         Check (-not $ps.HadErrors -and $otherTheme[0] -eq 'CatppuccinMocha' -and (Get-PSAutocompleteOption).Theme -eq 'Terminal16') 'Runspaces shared options'

@@ -40,6 +40,11 @@ public static class Reader
                 {
                     if (Interlocked.Exchange(ref latest, null) is { } snap)
                         dirty |= editor.Apply(snap);
+                    if (editor.TakeClearScreenRequest())
+                    {
+                        renderer.ClearScreen(editor.Buffer);
+                        dirty = true;
+                    }
                     if (dirty || idleReflow)
                     {
                         if (renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory, resizeOnly: !dirty, ghostText: editor.InlineSuggestion) && observer is not null)
@@ -74,6 +79,7 @@ public static class Reader
                 }
                 if (editor.Finished)
                 {
+                    if (editor.TakeClearScreenRequest()) renderer.ClearScreen(editor.Buffer);
                     renderer.FinalizeLine(editor.Buffer, writeNewLine: !editor.Canceled);
                     if (editor.Canceled) Console.Write(options.Palette["Error"] + "^C\x1b[0m\r\n");
                 }

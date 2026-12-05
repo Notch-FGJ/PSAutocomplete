@@ -14,6 +14,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     public bool Canceled { get; private set; }
     public bool Finished => SubmittedLine is not null;
     public bool AwaitingCompletion => _awaiting;
+    internal bool TakeClearScreenRequest() { bool r = _clearScreenRequested; _clearScreenRequested = false; return r; }
 
     private readonly EditorOptions _options = options ?? new();
     internal string FilterText => BaseText;
@@ -25,7 +26,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private int _recallIndex;
     private int? _goalColumn;
     private enum Pick { None, First, Last }
-    private bool _requestDue, _awaiting, _suppressInline;
+    private bool _requestDue, _awaiting, _clearScreenRequested, _suppressInline;
     private long _inlineCacheRev = -1;
     private string? _inlineCache;
     private Pick _pickOnArrival;
@@ -365,7 +366,9 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         // to submit/confirm/navigation. Ctrl+Enter reported as LF is the Ctrl+J newline alias.
         if ((vk == 0x0D && (key.Alt || (ctrl && (shift || key.UnicodeChar != '\n')))) ||
             (vk is 0x09 or 0x1B or 0x26 or 0x28 && (key.Ctrl || key.Alt)) ||
-            (vk is 0x23 or 0x24 or 0x25 or 0x27 or 0x08 or 0x2E && key.Alt)) return;
+            (vk is 0x21 or 0x22 && (key.Ctrl || key.Alt || shift)) ||
+            (vk == 0x08 && key.Alt && (key.Ctrl || shift)) ||
+            (vk is 0x23 or 0x24 or 0x25 or 0x27 or 0x2E && key.Alt)) return;
         if (vk is not (0x26 or 0x28)) _goalColumn = null;
         if (char.IsControl(key.UnicodeChar) || key.Ctrl || key.Alt)
         {
@@ -400,6 +403,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (key.IsCtrl('V')) { Paste(clipboard?.Read()); return; }
         if (key.IsCtrl('Z') || key.IsCtrl('Y')) { UndoRedo(key.IsCtrl('Y')); return; }
         if (key.IsCtrl('D') && Buffer.Length == 0) { SubmittedLine = "exit"; return; }
+        if (key.IsCtrl('L')) { _clearScreenRequested = true; return; }
         if (key.IsCtrl('R')) { ToggleHistory(); return; }
         if (key.IsCtrl('W')) { Change(Buffer.DeleteWordBackward); return; }
         if (key.IsCtrl('U')) { Change(Buffer.DeleteToStart); return; }
@@ -422,6 +426,19 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 break;
             case 0x09: // BackTab previews the preceding item, never confirms.
                 if (shift) SelectCompletion(previous: true);
+                else if (_options.TabBehavior == TabBehavior.Cycle)
+                {
+                    if (Menu.Mode == MenuMode.HistoryList)
+                    {
+                        if (Menu.HasSelection) { if (Menu.PickNext()) Preview(); }
+                        else { ToggleHistory(); SelectCompletion(confirmSingle: true); }
+                    }
+                    else if (CurrentGrid && Menu.HasSelection)
+                    {
+                        if (Menu.PickNext()) Preview();
+                    }
+                    else SelectCompletion(confirmSingle: true);
+                }
                 else if (Menu.HasSelection) Confirm();
                 else
                 {
@@ -440,6 +457,13 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 }
                 else if (InlineSuggestion is not null) _suppressInline = true;
                 else if (Buffer.Length > 0) Change(() => { Buffer.Clear(); return true; });
+                break;
+            case 0x21: // PageUp
+            case 0x22: // PageDown
+                if (Menu.Mode == MenuMode.HistoryList || CurrentGrid)
+                {
+                    if (vk == 0x22 ? Menu.PageDown() : Menu.PageUp()) Preview();
+                }
                 break;
             case 0x26: // Up
             case 0x28: // Down
@@ -472,8 +496,18 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 if (!shift && !Buffer.HasSelection && AcceptInlineSuggestion(wordOnly: false)) break;
                 Move(ctrl ? Buffer.MoveEnd : Buffer.MoveLineEnd, shift);
                 break;
-            case 0x08: Change(ctrl || key.UnicodeChar == '\x7f' ? Buffer.DeleteWordBackward : Buffer.Backspace); break;
+            case 0x08: Change(ctrl || key.Alt || key.UnicodeChar == '\x7f' ? Buffer.DeleteWordBackward : Buffer.Backspace); break;
             case 0x2E: Change(ctrl ? Buffer.DeleteWordForward : Buffer.Delete); break;
+            case KeyBindings.VkSelectAll:
+                if (Buffer.Length > 0)
+                {
+                    var before = _origin;
+                    _origin = null;
+                    if (before is { } state && state.Text != Buffer.Text) _journal.Record(state);
+                    if (Buffer.SelectAll() || Menu.Mode != MenuMode.Hidden || before.HasValue)
+                        Invalidate(request: false);
+                }
+                break;
             case KeyBindings.VkAcceptSuggestion:
                 AcceptInlineSuggestion(wordOnly: false);
                 break;

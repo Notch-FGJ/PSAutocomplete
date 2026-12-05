@@ -113,6 +113,37 @@ internal sealed class MenuState
         return true;
     }
 
+    public bool PickNext()
+    {
+        if (CurrentItemCount == 0) return false;
+        SelectedIndex = SelectedIndex < 0 || SelectedIndex + 1 >= CurrentItemCount ? 0 : SelectedIndex + 1;
+        EnsureSelectedVisible();
+        return true;
+    }
+
+    public bool PageDown()
+    {
+        int count = CurrentItemCount;
+        if (count == 0) return false;
+        int cols = Mode == MenuMode.CompletionGrid ? Math.Max(1, GridColumns) : 1;
+        int step = Math.Max(1, VisibleRows) * cols;
+        int next = SelectedIndex < 0 ? Math.Min(count - 1, count > step ? step : count - 1) : Math.Min(count - 1, SelectedIndex + step);
+        if (next == SelectedIndex) return false;
+        SelectedIndex = next;
+        EnsureSelectedVisible();
+        return true;
+    }
+
+    public bool PageUp()
+    {
+        if (CurrentItemCount == 0 || SelectedIndex <= 0) return false;
+        int cols = Mode == MenuMode.CompletionGrid ? Math.Max(1, GridColumns) : 1;
+        int step = Math.Max(1, VisibleRows) * cols;
+        SelectedIndex = Math.Max(0, SelectedIndex - step);
+        EnsureSelectedVisible();
+        return true;
+    }
+
     public bool MoveDown()
     {
         int count = CurrentItemCount;

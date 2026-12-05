@@ -85,10 +85,13 @@ public static class Phase1A
                 e.HandleKey(Key(Enter,'\r',alt:true),out _); e.HandleKey(Key(Enter,'\r',ctrl:true),out _);
                 e.HandleKey(Key(Tab,'\t',ctrl:true),out _);
                 e.HandleKey(Key(Up,ctrl:true),out _); e.HandleKey(Key(Up,alt:true),out _);
-                e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"a",true);
+                e.HandleKey(Key(46,alt:true),out _); State(e,"a",true);
                 Press(e,Tab,shift:true); State(e,"c",true); Press(e,Tab,shift:true); State(e,"b",true); Press(e,Esc); State(e,"x");
                 e.HandleKey(Key(Up,ctrl:true),out _); Check(e.Menu.Mode != MenuMode.HistoryList,"Ctrl+Up opened history");
-                e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"x");
+                e.HandleKey(Key(46,alt:true),out _); State(e,"x");
+                e=Editor(h,"alpha beta"); e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"alpha ");
+                e=Editor(h,"cmd"); e.Apply(Pending(e,"cmd word","cmd other")); Press(e,Down);
+                e.HandleKey(Key(8,'\b',alt:true),out _); State(e,"cmd ");
                 opts = new EditorOptions { KeyMap=new(){["Ctrl+Enter"]="AcceptLine",["Ctrl+J"]="Ignore"} }; opts.Validate();
                 e=new(h,options:opts); Type(e,"bound"); e.HandleKey(Key(Enter,'\n',ctrl:true),out _);
                 Check(e.SubmittedLine=="bound","explicit physical chord did not win");
@@ -259,6 +262,46 @@ public static class Phase1A
                 var exec = new LineEditor(h, options: new EditorOptions { AutoAppendSpace = true, EnterBehaviorWhenSelected = EnterBehavior.ConfirmAndExecute });
                 Type(exec, "Get-Ch"); exec.Apply(Pending(exec, "Get-ChildItem", "Get-Command"));
                 Press(exec, Down); Press(exec, Enter); Check(exec.SubmittedLine == "Get-ChildItem", "ConfirmAndExecute added trailing space");
+            });
+            Run("TabBehavior Cycle, PageUp/PageDown, Ctrl+L clear screen, and SelectAll", () =>
+            {
+                var cycle = new LineEditor(h, options: new EditorOptions { TabBehavior = TabBehavior.Cycle });
+                Type(cycle, "g"); cycle.Apply(Pending(cycle, "g1", "g2", "g3"));
+                Press(cycle, Tab); State(cycle, "g1", true);
+                Press(cycle, Tab); State(cycle, "g2", true);
+                Press(cycle, Tab); State(cycle, "g3", true);
+                Press(cycle, Tab); State(cycle, "g1", true);
+                Press(cycle, Tab, shift: true); State(cycle, "g3", true);
+                Press(cycle, Enter); State(cycle, "g3");
+                var single = new LineEditor(h, options: new EditorOptions { TabBehavior = TabBehavior.Cycle });
+                Type(single, "g"); single.Apply(Pending(single, "only")); Press(single, Tab); State(single, "only");
+
+                // PageUp / PageDown across multi-page grid and history.
+                var paged = Editor(h, "p");
+                paged.Apply(Pending(paged, Enumerable.Range(0, 20).Select(i => $"p{i:D2}").ToArray()));
+                paged.Menu.GridColumns = 2; paged.Menu.VisibleRows = 4; // 8 items per page
+                Press(paged, 34); State(paged, "p08", true);
+                Press(paged, 34); State(paged, "p16", true);
+                Press(paged, 34); State(paged, "p19", true);
+                paged.HandleKey(Key(34, ctrl: true), out _); State(paged, "p19", true);
+                Press(paged, 33); State(paged, "p11", true);
+                Press(paged, 33); State(paged, "p03", true);
+                Press(paged, 33); State(paged, "p00", true);
+                Press(paged, 33); State(paged, "p00", true);
+
+                // Ctrl+L requests clear screen without mutating buffer or menu.
+                Press(paged, 'L', true);
+                Check(paged.TakeClearScreenRequest() && !paged.TakeClearScreenRequest(), "Ctrl+L did not toggle clear screen request once");
+                State(paged, "p00", true);
+
+                // SelectAll via KeyMap selects the entire buffer and cooperates with replacement/undo.
+                var selOpts = new EditorOptions { KeyMap = new() { ["Ctrl+A"] = "SelectAll" } }; selOpts.Validate();
+                var sel = new LineEditor(h, options: selOpts); Type(sel, "hello world");
+                Press(sel, 'A', true); Check(sel.Buffer.SelectedText == "hello world" && sel.Buffer.Cursor == 11, "SelectAll did not select entire buffer");
+                Type(sel, "!"); State(sel, "!");
+                Press(sel, 'Z', true); Check(sel.Buffer.Text == "hello world" && sel.Buffer.SelectedText == "hello world", "Undo after SelectAll replace failed");
+                Press(sel, 8); State(sel, "");
+                Press(sel, 'Z', true); Check(sel.Buffer.Text == "hello world" && sel.Buffer.SelectedText == "hello world", "Undo after SelectAll Backspace failed");
             });
             Run("Isolated history, exact whitespace/backticks and multiline records", () =>
             {

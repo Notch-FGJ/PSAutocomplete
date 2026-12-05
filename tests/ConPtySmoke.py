@@ -157,6 +157,12 @@ def main():
             expect('secondZ' if grow else 'draftZ')
             proc.write('\x16\r')  # Sample actual cells/caret, then check final drawing and returned text.
             expect(f'P4_RESIZE_DONE_{grow}')
+        expect('UX_PROMPT>')
+        expect('\x1b[?2004h')
+        proc.write('echo inl')
+        expect('ine-ghost-works')  # Inline history ghost text rendered to ConPTY.
+        proc.write('\x0c\x1b[C\r')  # Ctrl+L clear screen, Right accepts ghost text, Enter submits.
+        expect('P4_UX_DONE')
         for kind, query, label in [('PATH', 'git --cfg=.\\sr', 'src'),
                                    ('QUOTED', "git --cfg='.\\two wo", 'two words.txt'),
                                    ('DISTINCT', 'git --dir .\\sr', 'plain-path-value'),

@@ -39,6 +39,13 @@ internal sealed class LineBuffer
 
     public void StartSelection() => Anchor ??= Cursor;
     public void ClearSelection() => Anchor = null;
+    public bool SelectAll()
+    {
+        if (Length == 0) return false;
+        bool changed = Anchor != 0 || Cursor != Length;
+        Anchor = 0; Cursor = Length;
+        return changed;
+    }
     public void CollapseSelection(bool left) { Cursor = left ? SelectionStart : SelectionEnd; Anchor = null; }
     public bool DeleteSelection()
     {

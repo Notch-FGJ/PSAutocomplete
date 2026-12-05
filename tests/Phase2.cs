@@ -47,6 +47,14 @@ public static class Phase2
                 var execEd = new LineEditor(h,options:execOpts); Type(execEd,"go"); execEd.Apply(Pending(execEd,"gone"));
                 Press(execEd,Down); string execHeader = TextWidth.WithoutSgr(new TerminalRenderer(execOpts,h).BuildMenuLines(execEd.Menu,false,100,30,6,execEd.FilterText,false)[0]);
                 Check(execHeader.Contains("Tab confirm / Enter run"),"ConfirmAndExecute missed Enter run hint");
+                var cycleOpts = Options("""{"TabBehavior":"Cycle"}""");
+                var cycleEd = new LineEditor(h,options:cycleOpts); Type(cycleEd,"go"); cycleEd.Apply(Pending(cycleEd,"gone","going"));
+                Press(cycleEd,Down); string cycleHeader = TextWidth.WithoutSgr(new TerminalRenderer(cycleOpts,h).BuildMenuLines(cycleEd.Menu,false,100,30,6,cycleEd.FilterText,false)[0]);
+                Check(cycleHeader.Contains("Tab next · Enter confirm"),"TabBehavior.Cycle missed Tab next hint: " + cycleHeader);
+                var cycleRunOpts = Options("""{"TabBehavior":"Cycle","EnterBehaviorWhenSelected":"ConfirmAndExecute"}""");
+                var cycleRunEd = new LineEditor(h,options:cycleRunOpts); Type(cycleRunEd,"go"); cycleRunEd.Apply(Pending(cycleRunEd,"gone","going"));
+                Press(cycleRunEd,Down); string cycleRunHeader = TextWidth.WithoutSgr(new TerminalRenderer(cycleRunOpts,h).BuildMenuLines(cycleRunEd.Menu,false,100,30,6,cycleRunEd.FilterText,false)[0]);
+                Check(cycleRunHeader.Contains("Tab next · Enter run"),"TabBehavior.Cycle + ConfirmAndExecute missed Enter run hint: " + cycleRunHeader);
             });
             Run("Stacked sections, focus, hints, colors, glyphs, row/column caps", () =>
             {

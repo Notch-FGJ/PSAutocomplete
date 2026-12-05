@@ -54,6 +54,23 @@ public static class Phase1B
         probe.Inspect(false);
     }
 
+    public static void ReadUxFixture()
+    {
+        Console.Clear();
+        Console.Write("OLD_SCROLL_NOISE_1\r\nOLD_SCROLL_NOISE_2\r\n");
+        Console.Write("\x1b[34mUX_PROMPT>\x1b[0m ");
+        var options = new EditorOptions { HistoryMode = HistoryMode.MemoryOnly, NativeCompletion = false, SpecCompletion = false, HistoryCompletion = false };
+        var store = new HistoryStore(options: options);
+        store.Add("echo inline-ghost-works");
+        string submitted = Reader.ReadInteractiveLine(store, vtInput: true, options: options);
+        Check(submitted == "echo inline-ghost-works", $"Inline/ClearScreen returned: [{submitted}]");
+        var v = ConsoleModeScope.View();
+        string screen = ConsoleModeScope.ReadCells(v.Left, v.Top, v.Width, v.Height) ?? throw new Exception("Cannot read UX fixture screen");
+        string row0 = screen[..v.Width].TrimEnd();
+        Check(row0.StartsWith("UX_PROMPT> echo inline-ghost-works", StringComparison.Ordinal), $"Ctrl+L did not pin prompt at row 0: [{row0}]");
+        Check(!screen.Contains("OLD_SCROLL_NOISE", StringComparison.Ordinal), "Ctrl+L left prior scroll noise visible");
+    }
+
     // Observe the SAME read without injecting a key to force a repaint. Only stable,
     // correct cells + caret release the driver to perform the next real resize/edit.
     private sealed class DragProbe(string ack, string prompt, string variant)
@@ -326,6 +343,14 @@ public static class Phase1B
                 }
                 var opts=new EditorOptions { KeyMap=new(){["Escape"]="AcceptLine"} }; opts.Validate();
                 e=new(h,options:opts); vt=new(e); Feed("q\x1b[int]"); State(e,"q[int]");
+                // VT PageUp/PageDown, Alt+Backspace, and Alt+F.
+                var nav = Editor(h, "p"); vt = new(nav);
+                nav.Apply(Pending(nav, Enumerable.Range(0, 10).Select(i => $"p{i}").ToArray()));
+                nav.Menu.GridColumns = 1; nav.Menu.VisibleRows = 4;
+                Feed("\x1b[6~"); State(nav, "p4", true);
+                Feed("\x1b[5~"); State(nav, "p0", true);
+                Feed("\x1b\x7f"); State(nav, ""); // Alt+Backspace takes over and deletes word backward.
+                var alt = Editor(h, "one two"); vt = new(alt); Feed("\x1b\b"); State(alt, "one ");
                 var hist = new HistoryStore(path, new EditorOptions { HistoryMode = HistoryMode.MemoryOnly });
                 hist.Add("git status --short");
                 var sug = new LineEditor(hist); vt = new(sug); Type(sug, "git st");

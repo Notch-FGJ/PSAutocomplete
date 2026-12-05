@@ -160,6 +160,27 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         return _styles;
     }
 
+    public void ClearScreen(LineBuffer buffer)
+    {
+        var view = ConsoleModeScope.View();
+        Locate(view, buffer);
+        int scroll = _afterPromptRow ? Math.Max(0, _originRow - 1) : _originRow;
+        var sb = new StringBuilder(BeginSync).Append(HideCursor);
+        MoveTo(sb, _originCol, _originRow);
+        sb.Append(ClearToEndOfScreen);
+        if (scroll > 0)
+        {
+            sb.Append("\x1b[").Append(scroll).Append('S');
+            _originRow -= scroll;
+        }
+        MoveTo(sb, _originCol, _originRow);
+        sb.Append(ClearToEndOfScreen);
+        ConsoleModeScope.WriteFrame(sb.Append(ShowCursor).Append(EndSync).ToString());
+        _plainFrame = false;
+        _unresolved = null;
+        NeedsResizeRetry = false;
+    }
+
     public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory, bool resizeOnly = false, string? ghostText = null)
     {
         var view = ConsoleModeScope.View();
@@ -353,7 +374,11 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
             else
             {
                 if (!options.LiveInsertOnNavigate) header = header.Replace("preview", "select");
-                if (options.EnterBehaviorWhenSelected != EnterBehavior.Confirm) header = header.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
+                bool enterRuns = options.EnterBehaviorWhenSelected != EnterBehavior.Confirm;
+                if (options.TabBehavior == TabBehavior.Cycle)
+                    header = header.Replace("Tab/Enter confirm", enterRuns ? "Tab next · Enter run" : "Tab next · Enter confirm");
+                else if (enterRuns)
+                    header = header.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
             }
             lines.Add(FormatHeader(header, FgMauve, winW));
         }
@@ -416,7 +441,10 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
             bool enterRuns = options.EnterBehaviorWhenSelected == EnterBehavior.ConfirmAndExecute ||
                 (options.EnterBehaviorWhenSelected == EnterBehavior.ExecuteHistoryOnly &&
                  focus?.GetSelectedCompletion()?.ResultType == CompletionResultType.History);
-            if (enterRuns) hint = hint.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
+            if (options.TabBehavior == TabBehavior.Cycle)
+                hint = hint.Replace("Tab/Enter confirm", enterRuns ? "Tab next · Enter run" : "Tab next · Enter confirm");
+            else if (enterRuns)
+                hint = hint.Replace("Tab/Enter confirm", "Tab confirm / Enter run");
             lines.Add(FormatHeader($"─ Completions{rangeInfo}{busyMark}{(hints ? " · " + hint : "")} ", FgBlue, winW));
         }
 

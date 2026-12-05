@@ -97,6 +97,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
             // Preserve explicitly bound control-letter aliases above; otherwise ESC CR is
             // legacy Alt+Enter, not two independent events (Escape + submit).
             if (ch is '\r' or '\t') return Send(ch, ch, alt: true);
+            if (ch is '\x7f' or '\b') return Send(8, '\b', alt: true);
             if (ch == 'f') return Send('F', 'f', alt: true);
             bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
         }
@@ -183,7 +184,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
         int vk = final switch
         {
             'A' => 38, 'B' => 40, 'C' => 39, 'D' => 37, 'H' => 36, 'F' => 35, 'M' => 13,
-            '~' => code switch { 1 or 7 => 36, 3 => 46, 4 or 8 => 35, _ => 0 }, _ => 0,
+            '~' => code switch { 1 or 7 => 36, 3 => 46, 4 or 8 => 35, 5 => 33, 6 => 34, _ => 0 }, _ => 0,
         };
         return vk != 0 && Send(vk, '\0', shift, ctrl, alt);
     }

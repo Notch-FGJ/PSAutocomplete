@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([switch]$ChildRun, [switch]$ConsoleChild, [string]$CarapacePath, [string]$ResizeDrag, [ValidateSet('plain','wide','lost','panel')][string]$DragPrompt='plain')
 
 $ErrorActionPreference = 'Stop'
@@ -86,6 +86,8 @@ if ($ConsoleChild) {
             [PSAutocomplete.Tests.Phase1B]::ReadResizeFixture($grow)
             [Console]::WriteLine("P4_RESIZE_DONE_$grow")
         }
+        [PSAutocomplete.Tests.Phase1B]::ReadUxFixture()
+        [Console]::WriteLine('P4_UX_DONE')
         Register-PSAutocompleteSpec -Spec @{version=1;name='git';options=@(@{name='--cfg=';value='path'},@{name='--dir';value='path'},@{name='--repo';value='native'})} -Force
         Register-ArgumentCompleter -Native -CommandName git -ScriptBlock {
             param($wordToComplete)
