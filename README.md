@@ -12,7 +12,7 @@
 
 - **输入即现多列网格**：内置声明式 CLI Spec 与内存历史快层瞬时响应，PowerShell 原生命令、参数、变量、对象成员和第三方补全器到达后稳定合并，不跳选。
 - **不入侵你的终端环境**：不改写 prompt、控制台编码、`$PROFILE` 或已有补全器；`Disable-PSAutocomplete` 或 `Remove-Module` 随时精确恢复原有读行（如 PSReadLine）。
-- **顺滑现代行编辑**：方向键实时预览、随时打字接管、确认与执行分离、`Ctrl+R` 历史模糊筛选、多行编辑、完整 Unicode 字素操作、选区剪贴板与撤销/重做。
+- **顺滑现代行编辑**：方向键实时预览、随时打字接管、确认与执行分离、内联幽灵历史建议（默认只读继承 PSReadLine 历史）、未闭合语法智能多行回车、`Ctrl+R` 历史模糊筛选、完整 Unicode 字素操作、选区剪贴板与撤销/重做。
 - **开箱可定制**：布局模式、Catppuccin / TokyoNight 配色、装饰符号、快捷键、自定义 JSON Spec 以及 36 个常用外部 CLI 按需补全均可按会话配置。
 
 ## 为什么选择 PSAutocomplete
@@ -88,13 +88,13 @@ Import-Module ./bin/Release/PSAutocomplete/PSAutocomplete.psd1
 
 | 按键 | 默认行为 |
 | :--- | :--- |
-| 键入字符 | 下方实时显示多列补全网格；历史模式下实时过滤 |
-| `↓` / `→` / `←` / `↑` | 实时预览选中项，直接继续打字或按空格即接管编辑 |
-| `Tab` / `Enter` | 有选中项时默认只**确认填入**不执行；无选中项时 `Enter` 执行命令 |
+| 键入字符 | 下方实时显示多列补全网格，行尾自动展示暗色内联幽灵历史建议；历史模式下实时过滤 |
+| `↓` / `→` / `←` / `↑`；`PageUp` / `PageDown` | 网格中实时预览或翻页，直接打字/空格即接管；行尾无选中时 `→` / `End` 整行采纳、`Ctrl+Right` / `Alt+F` 逐词采纳幽灵建议 |
+| `Tab` / `Enter` | 有选中项时默认只**确认填入**不执行（`TabBehavior` 可切 `Cycle`）；无选中项时 `Enter` 执行，未闭合引号/括号/管道符末尾自动换行 |
 | `Shift+Tab` | 反向预览候选（未选中或在首项时回绕到末项） |
-| `Esc` | 撤销预览并恢复原光标；无预览时依次取消选区 → 关闭面板 → 清空当前行 |
+| `Esc` | 撤销预览并恢复原光标；无预览时依次取消选区 → 关闭面板/隐藏建议 → 清空当前行 |
 | 空行 `↑` / `↓`；`Ctrl+R` | 空行直接行内回溯历史；`Ctrl+R`（或非空行 `↑`）打开历史筛选面板 |
-| `Ctrl+J` / `Shift+Enter`；`Ctrl+Z` / `Ctrl+Y` | 插入换行（多行编辑）；撤销 / 重做 |
+| `Ctrl+J` / `Shift+Enter`；`Alt+Backspace`；`Ctrl+L`；`Ctrl+Z` / `Ctrl+Y` | 插入换行；按词退格；保留提示符清屏；撤销 / 重做 |
 
 > 完整快捷键表与 Win32 / VT（Bracketed Paste）输入差异见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)。
 
@@ -111,11 +111,13 @@ Get-PSAutocompleteOption
 # 按需启用 36 个常用原生 CLI 补全（uv / rg / fd / docker / kubectl / gh / dotnet / winget 等）
 Set-PSAutocompleteOption @{ AutoLoadNativeCompleters = $true }
 
-# 调整外观与交互：叠放历史与补全、切换主题、隐藏标题栏、选中历史项直接回车执行
+# 调整外观与交互：叠放历史与补全、切换主题、确认后自动补空格、Tab 轮换
 Set-PSAutocompleteOption @{
     LayoutMode                = 'StackedSections'
     Theme                     = 'TokyoNight'
     ShowPanelHeaders          = $false
+    AutoAppendSpace           = $true
+    TabBehavior               = 'Cycle'
     EnterBehaviorWhenSelected = 'ExecuteHistoryOnly'
 }
 
@@ -130,7 +132,7 @@ Set-PSAutocompleteOption -Reset
 
 - **终端连续拖窗缩放重绘**：在 WezTerm / Windows Terminal 编辑同一条命令时连续缩窄放宽，当前行提示符偶发消失（按 `Ctrl+C` 或 `Enter` 进入新行可恢复）。
 - **复合字素显示列宽**：编辑、删除与选区均按完整 Unicode 字素处理，但 ZWJ 家庭 emoji、国旗等复合字素的显示列宽仍可能因终端/字体不同存在偏差。
-- **独立历史文件**：默认保存于 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`，不读取或修改 PSReadLine 历史文件。
+- **历史存储**：默认以只读方式继承 PSReadLine 历史（`ConsoleHost_history.txt`，经 `SkipCommands` 过滤，不改写原文件），新执行的命令写入独立的 `%LOCALAPPDATA%\PSAutocomplete\history.jsonl`；可通过 `InheritPSReadLineHistory = $false` 关闭继承。
 
 ---
 
