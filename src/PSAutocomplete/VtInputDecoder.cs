@@ -97,6 +97,7 @@ internal sealed class VtInputDecoder(LineEditor editor)
             // Preserve explicitly bound control-letter aliases above; otherwise ESC CR is
             // legacy Alt+Enter, not two independent events (Escape + submit).
             if (ch is '\r' or '\t') return Send(ch, ch, alt: true);
+            if (ch == 'f') return Send('F', 'f', alt: true);
             bool dirty = Send(27, '\x1b'); return Consume(ch) | dirty;
         }
         if (_sequence.Length == 1) { _sequence.Append(ch); return false; }

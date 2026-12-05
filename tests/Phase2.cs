@@ -264,6 +264,54 @@ public static class Phase2
                 }
                 finally { File.Delete(psrl); File.Delete(jsonl); }
             });
+            Run("InlinePrediction: ghost suffix, full/word accept, mid-line safety, Esc suppress and None mode", () =>
+            {
+                var o = new EditorOptions { HistoryMode = HistoryMode.MemoryOnly };
+                var store = new HistoryStore(path, o);
+                store.Add("cd C:\\Users\\FGJ\\Projects");
+                store.Add("git status --short --branch");
+                store.Add("git status\ngit diff"); // Multiline entry must be skipped by inline prediction.
+
+                var e = new LineEditor(store, options: o);
+                Type(e, "git st");
+                Check(e.InlineSuggestion == "atus --short --branch", "wrong inline suggestion: " + e.InlineSuggestion);
+
+                // Arrow selection hides ghost text; Esc restores it.
+                e.Apply(Pending(e, "status", "stash") with { ReplacementIndex = 4, ReplacementLength = 2 });
+                Press(e, Down); Check(e.InlineSuggestion is null, "ghost remained visible during grid preview");
+                Press(e, Esc); Check(e.InlineSuggestion == "atus --short --branch", "ghost did not return after UndoPreview");
+                Press(e, Esc); Check(e.InlineSuggestion is null, "Esc dismiss did not suppress inline suggestion");
+                Type(e, "a"); Check(e.InlineSuggestion == "tus --short --branch", "editing did not re-enable inline suggestion");
+
+                // Right accepts full suggestion; Ctrl+Z undoes cleanly.
+                Press(e, Right); State(e, "git status --short --branch");
+                Check(e.InlineSuggestion is null, "exact match still showed ghost text");
+                Press(e, 'Z', true); State(e, "git sta");
+
+                // End also accepts full suggestion at EOL; mid-line End moves normally without accepting.
+                Press(e, Left); Check(e.InlineSuggestion is null, "mid-line cursor showed inline suggestion");
+                Press(e, 35); State(e, "git sta"); // Moved to end without inserting ghost.
+                Press(e, 35); State(e, "git status --short --branch"); // At EOL, End accepts full ghost.
+
+                // Ctrl+Right and Alt+F accept word-by-word including path segments.
+                var w = new LineEditor(store, options: o);
+                Type(w, "git st");
+                Press(w, Right, ctrl: true); State(w, "git status");
+                w.HandleKey(Key('F', 'f', alt: true), out _); State(w, "git status --short");
+                Press(w, Right, ctrl: true); State(w, "git status --short --branch");
+
+                var p = new LineEditor(store, options: o);
+                Type(p, "cd C:\\U");
+                Press(p, Right, ctrl: true); State(p, "cd C:\\Users");
+                Press(p, Right, ctrl: true); State(p, "cd C:\\Users\\FGJ");
+                Press(p, Right, ctrl: true); State(p, "cd C:\\Users\\FGJ\\Projects");
+
+                // None disables inline prediction completely.
+                var off = new LineEditor(store, options: new EditorOptions { HistoryMode = HistoryMode.MemoryOnly, InlinePrediction = InlinePrediction.None });
+                Type(off, "git st");
+                Check(off.InlineSuggestion is null, "InlinePrediction.None still produced suggestion");
+                Press(off, Right); State(off, "git st");
+            });
             return passed.ToArray();
         }
         finally { File.Delete(path); }

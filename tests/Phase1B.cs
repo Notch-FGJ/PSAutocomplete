@@ -326,6 +326,11 @@ public static class Phase1B
                 }
                 var opts=new EditorOptions { KeyMap=new(){["Escape"]="AcceptLine"} }; opts.Validate();
                 e=new(h,options:opts); vt=new(e); Feed("q\x1b[int]"); State(e,"q[int]");
+                var hist = new HistoryStore(path, new EditorOptions { HistoryMode = HistoryMode.MemoryOnly });
+                hist.Add("git status --short");
+                var sug = new LineEditor(hist); vt = new(sug); Type(sug, "git st");
+                Feed("\u001bf"); State(sug, "git status");
+                Feed("\u001bf"); State(sug, "git status --short");
             });
             return passed.ToArray();
         }

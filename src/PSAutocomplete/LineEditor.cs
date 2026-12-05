@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Management.Automation;
 using System.Management.Automation.Language;
 
@@ -24,12 +25,31 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private int _recallIndex;
     private int? _goalColumn;
     private enum Pick { None, First, Last }
-    private bool _requestDue, _awaiting;
+    private bool _requestDue, _awaiting, _suppressInline;
+    private long _inlineCacheRev = -1;
+    private string? _inlineCache;
     private Pick _pickOnArrival;
     private char _packetDown, _highSurrogate;
 
     private string BaseText => _origin?.Text ?? Buffer.Text;
     private int BaseCursor => _origin?.Cursor ?? Buffer.Cursor;
+
+    internal string? InlineSuggestion
+    {
+        get
+        {
+            if (_options.InlinePrediction != InlinePrediction.History || _suppressInline || _origin.HasValue || Menu.HasSelection
+                || Menu.Mode == MenuMode.HistoryList || _recall is not null || Buffer.HasSelection
+                || Buffer.Length == 0 || Buffer.Cursor != Buffer.Length)
+                return null;
+            if (_inlineCacheRev != _revision)
+            {
+                _inlineCacheRev = _revision;
+                _inlineCache = history.FindInlinePrediction(Buffer.Text);
+            }
+            return _inlineCache;
+        }
+    }
 
     private void Invalidate(bool request)
     {
@@ -132,6 +152,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         }
         if (_origin is { } state && state.Text != Buffer.Text) _journal.Record(state);
         _origin = null;
+        _suppressInline = false;
         if (execute) { SubmittedLine = Buffer.Text; return; }
         Invalidate(request: true);
     }
@@ -175,6 +196,7 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
     private void TextEdited()
     {
         _recall = null; // Includes bracketed paste, which arrives without a Dispatch key.
+        _suppressInline = false;
         if (Buffer.Length == 0) { Invalidate(request: false); return; }
         if (Menu.Mode != MenuMode.HistoryList) { Invalidate(request: true); return; }
         _revision++;
@@ -183,6 +205,26 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         Menu.ForgetCompletions();
         Menu.ShowHistory(history.Search(Buffer.Text));
     }
+
+    private bool AcceptInlineSuggestion(bool wordOnly)
+    {
+        if (InlineSuggestion is not { Length: > 0 } ghost) return false;
+        string take = wordOnly ? ghost[..NextSuggestionWordLength(ghost)] : ghost;
+        Change(() => { Buffer.Insert(take); return true; });
+        return true;
+    }
+
+    private static int NextSuggestionWordLength(string ghost)
+    {
+        int i = 0;
+        while (i < ghost.Length && IsSuggestionBreak(ghost[i]))
+            i += Math.Max(1, StringInfo.GetNextTextElementLength(ghost, i));
+        while (i < ghost.Length && !IsSuggestionBreak(ghost[i]))
+            i += Math.Max(1, StringInfo.GetNextTextElementLength(ghost, i));
+        return i == 0 ? ghost.Length : i;
+    }
+
+    private static bool IsSuggestionBreak(char c) => char.IsWhiteSpace(c) || c is '\\' or '/' or ';' or '|';
 
     private static bool IsIncompleteInput(string text)
     {
@@ -364,6 +406,12 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
         if (key.IsCtrl('K')) { Change(Buffer.DeleteToEnd); return; }
         if (key.IsCtrl('A')) { Move(Buffer.MoveHome, shift); return; }
         if (key.IsCtrl('E')) { Move(Buffer.MoveEnd, shift); return; }
+        if (vk == 'F' && key.Alt && !key.Ctrl && !shift)
+        {
+            if (Buffer.HasSelection || !AcceptInlineSuggestion(wordOnly: true))
+                Move(Buffer.MoveWordRight);
+            return;
+        }
         if ((vk == 0x0D && shift) || key.IsCtrl('J')) { Paste("\n"); return; }
         switch (vk)
         {
@@ -385,7 +433,12 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 if (Menu.Mode == MenuMode.HistoryList) ToggleHistory();
                 else if (Menu.HasSelection) UndoPreview();
                 else if (Buffer.HasSelection) Buffer.ClearSelection();
-                else if (Menu.Mode != MenuMode.Hidden || _awaiting || (_options.LayoutMode == LayoutMode.StackedSections && ShowSecondaryHistory)) Invalidate(request: false);
+                else if (Menu.Mode != MenuMode.Hidden || _awaiting || (_options.LayoutMode == LayoutMode.StackedSections && ShowSecondaryHistory))
+                {
+                    _suppressInline = true;
+                    Invalidate(request: false);
+                }
+                else if (InlineSuggestion is not null) _suppressInline = true;
                 else if (Buffer.Length > 0) Change(() => { Buffer.Clear(); return true; });
                 break;
             case 0x26: // Up
@@ -410,13 +463,23 @@ internal sealed class LineEditor(HistoryStore history, ITextClipboard? clipboard
                 {
                     if (left ? Menu.MoveLeft() : Menu.MoveRight()) Preview();
                 }
+                else if (!left && !shift && !Buffer.HasSelection && AcceptInlineSuggestion(wordOnly: ctrl)) { }
                 else if (ctrl) Move(left ? Buffer.MoveWordLeft : Buffer.MoveWordRight, shift);
                 else Move(left ? Buffer.MoveLeft : Buffer.MoveRight, shift, collapseLeft: left);
                 break;
             case 0x24: Move(ctrl ? Buffer.MoveHome : Buffer.MoveLineStart, shift); break;
-            case 0x23: Move(ctrl ? Buffer.MoveEnd : Buffer.MoveLineEnd, shift); break;
+            case 0x23:
+                if (!shift && !Buffer.HasSelection && AcceptInlineSuggestion(wordOnly: false)) break;
+                Move(ctrl ? Buffer.MoveEnd : Buffer.MoveLineEnd, shift);
+                break;
             case 0x08: Change(ctrl || key.UnicodeChar == '\x7f' ? Buffer.DeleteWordBackward : Buffer.Backspace); break;
             case 0x2E: Change(ctrl ? Buffer.DeleteWordForward : Buffer.Delete); break;
+            case KeyBindings.VkAcceptSuggestion:
+                AcceptInlineSuggestion(wordOnly: false);
+                break;
+            case KeyBindings.VkAcceptSuggestionWord:
+                AcceptInlineSuggestion(wordOnly: true);
+                break;
             default:
                 if (vk == 0 && key.UnicodeChar == '\x7f') Change(Buffer.DeleteWordBackward);
                 else if (!ctrl && !key.Alt && !char.IsControl(key.UnicodeChar)) Insert(key.UnicodeChar);

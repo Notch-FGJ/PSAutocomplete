@@ -153,6 +153,21 @@ internal sealed class HistoryStore
         }
         return matches;
     }
+    internal string? FindInlinePrediction(string prefix)
+    {
+        if (prefix.Length is 0 or > 4096 || string.IsNullOrWhiteSpace(prefix) || prefix.Contains('\n')) return null;
+        lock (_lock)
+        {
+            for (var node = _entries.Last; node != null; node = node.Previous)
+            {
+                string entry = node.Value;
+                if (entry.Length > prefix.Length && entry.Length <= 4096 && !entry.Contains('\n')
+                    && entry.StartsWith(prefix, QueryComparison))
+                    return entry[prefix.Length..];
+            }
+        }
+        return null;
+    }
     public List<string> Search(string query, int maxCount = 80, IReadOnlySet<string>? excluded = null)
     {
         if (maxCount <= 0) return [];

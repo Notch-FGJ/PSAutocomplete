@@ -160,7 +160,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         return _styles;
     }
 
-    public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory, bool resizeOnly = false)
+    public bool Render(LineBuffer buffer, MenuState menu, bool isBusy, string filter, bool showHistory, bool resizeOnly = false, string? ghostText = null)
     {
         var view = ConsoleModeScope.View();
         if (!Locate(view,buffer)) return false;
@@ -172,7 +172,7 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
         var lines = BuildMenuLines(menu, isBusy, w, h, h - visible, filter, showHistory);
         int menuCount = Math.Min(lines.Count, h - visible);
         if (!options.ShowPanelHeaders) visible = Math.Min(layout.Rows.Count, h - menuCount);
-        bool plain = menuCount==0 && visible==layout.Rows.Count && _originRow+visible<=h;
+        bool plain = menuCount==0 && string.IsNullOrEmpty(ghostText) && visible==layout.Rows.Count && _originRow+visible<=h;
         if (resizeOnly && !_detached && plain && _plainFrame && ReferenceEquals(buffer.Text,_drawnText) &&
             buffer.Cursor==_drawnCursor && _drawnSelection==(buffer.SelectionStart,buffer.SelectionEnd) && (view.Col,view.Row)==(col,_originRow+row))
         {
@@ -196,6 +196,13 @@ internal sealed class TerminalRenderer(EditorOptions options, HistoryStore histo
             if (i==0 || (i==1 && skip>0) || layout.Rows[source].Start!=layout.Rows[source-1].End)
                 MoveTo(sb, layout.Rows[source].Column, _originRow + i);
             layout.AppendRow(sb, source, styles, ref token, buffer.SelectionStart, buffer.SelectionEnd);
+            if (!string.IsNullOrEmpty(ghostText) && source == row && source == layout.Rows.Count - 1 && col < w - 1)
+            {
+                if (source > 0 && layout.Rows[source].Start == layout.Rows[source].End)
+                    MoveTo(sb, col, _originRow + i);
+                string clippedGhost = Clip(Display(ghostText), w - col - 1);
+                if (clippedGhost.Length > 0) sb.Append(FgOverlay0).Append(clippedGhost).Append(Reset);
+            }
         }
         for (int i = 0; i < menuCount; i++)
         {

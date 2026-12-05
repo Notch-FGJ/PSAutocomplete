@@ -86,6 +86,7 @@ internal enum LayoutMode { SinglePaneSwitch, StackedSections }
 internal enum Theme { CatppuccinMocha, Terminal16, TokyoNight }
 internal enum GlyphMode { Unicode, Ascii, NerdFont }
 internal enum EnterBehavior { Confirm, ConfirmAndExecute, ExecuteHistoryOnly }
+internal enum InlinePrediction { None, History }
 internal enum HistoryMode { File, MemoryOnly, Disabled }
 internal enum HistoryMatch { PrefixAndSubstring, Prefix, Fuzzy }
 internal enum HistoryDuplicates { Consecutive, All, None }
@@ -104,6 +105,7 @@ internal sealed class EditorOptions
     public InputMode InputMode { get; set; }
     public EnterBehavior EnterBehaviorWhenSelected { get; set; }
     public bool SmartMultilineEnter { get; set; } = true;
+    public InlinePrediction InlinePrediction { get; set; } = InlinePrediction.History;
     public bool AutoAppendSpace { get; set; }
     public bool LiveInsertOnNavigate { get; set; } = true;
     public bool AutoAppendDirectorySeparator { get; set; } = true;
@@ -132,7 +134,8 @@ internal sealed class EditorOptions
     internal void Validate()
     {
         if (!Enum.IsDefined(InputMode) || !Enum.IsDefined(Theme) || !Enum.IsDefined(LayoutMode) || !Enum.IsDefined(GlyphMode) ||
-            !Enum.IsDefined(EnterBehaviorWhenSelected) || !Enum.IsDefined(HistoryMode) || !Enum.IsDefined(HistoryMatch) || !Enum.IsDefined(HistoryDuplicates))
+            !Enum.IsDefined(EnterBehaviorWhenSelected) || !Enum.IsDefined(InlinePrediction) ||
+            !Enum.IsDefined(HistoryMode) || !Enum.IsDefined(HistoryMatch) || !Enum.IsDefined(HistoryDuplicates))
             throw new ArgumentException("Invalid enumerated option value.");
         if (MaxRows is < 1 or > 40 || MaxColumns is < 1 or > 16 || MaxColumnWidth is < 8 or > 120 || MaxHistory is < 1 or > 100000)
             throw new ArgumentOutOfRangeException("Expected MaxRows 1..40, MaxColumns 1..16, MaxColumnWidth 8..120 and MaxHistory 1..100000.");

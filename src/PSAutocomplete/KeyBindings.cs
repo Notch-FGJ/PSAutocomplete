@@ -4,6 +4,8 @@ namespace PSAutocomplete;
 // go down the original Win32/VT path, including IME packets, surrogate pairs and Ctrl+J aliases.
 internal sealed class KeyBindings
 {
+    internal const ushort VkAcceptSuggestion = 0x0102;
+    internal const ushort VkAcceptSuggestionWord = 0x0103;
     private const uint C = ConsoleModeScope.LeftCtrlPressed, S = ConsoleModeScope.ShiftPressed, A = ConsoleModeScope.LeftAltPressed;
     private static readonly Dictionary<string, int> Named = new(StringComparer.OrdinalIgnoreCase) {
         ["Enter"] = 13, ["Tab"] = 9, ["Escape"] = 27, ["Backspace"] = 8, ["Delete"] = 46,
@@ -18,6 +20,7 @@ internal sealed class KeyBindings
         ["SelectHome"]=(36,S), ["SelectEnd"]=(35,S), ["SelectBufferStart"]=(36,C|S), ["SelectBufferEnd"]=(35,C|S),
         ["Backspace"]=(8,0), ["Delete"]=(46,0), ["DeleteWordLeft"]=(8,C), ["DeleteWordRight"]=(46,C),
         ["DeleteToStart"]=('U',C), ["DeleteToEnd"]=('K',C), ["NewLine"]=(13,S),
+        ["AcceptSuggestion"]=(VkAcceptSuggestion,0), ["AcceptSuggestionWord"]=(VkAcceptSuggestionWord,0),
         ["Undo"]=('Z',C), ["Redo"]=('Y',C), ["CopyOrCancel"]=('C',C), ["Cut"]=('X',C), ["Paste"]=('V',C), ["ExitIfEmpty"]=('D',C),
     };
     internal static readonly KeyBindings Empty = new([]);

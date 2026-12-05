@@ -42,7 +42,7 @@ public static class Reader
                         dirty |= editor.Apply(snap);
                     if (dirty || idleReflow)
                     {
-                        if (renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory, resizeOnly: !dirty) && observer is not null)
+                        if (renderer.Render(editor.Buffer, editor.Menu, editor.AwaitingCompletion, editor.FilterText, editor.ShowSecondaryHistory, resizeOnly: !dirty, ghostText: editor.InlineSuggestion) && observer is not null)
                             editor.GridWritten();
                         dirty = resizePending = idleReflow = false;
                     }
