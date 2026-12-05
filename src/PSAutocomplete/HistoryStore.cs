@@ -33,27 +33,32 @@ internal sealed class HistoryStore
     private static readonly StringComparer Identity = StringComparer.Ordinal;
     private const StringComparison QueryComparison = StringComparison.OrdinalIgnoreCase;
     private readonly string _historyPath;
+    private readonly string? _psReadLinePath;
     private readonly LinkedList<string> _entries = new(); // Oldest first, newest at the tail.
     private Dictionary<string, LinkedListNode<string>>? _byCommand; // All only.
     private readonly object _lock = new();
     private EditorOptions _options;
 
-    public HistoryStore(string? historyPath = null, EditorOptions? options = null)
+    public HistoryStore(string? historyPath = null, EditorOptions? options = null, string? psReadLinePath = null)
     {
         _historyPath = historyPath ?? GetDefaultHistoryPath();
+        _psReadLinePath = psReadLinePath ?? (string.Equals(Path.GetFullPath(_historyPath), GetDefaultHistoryPath(), StringComparison.OrdinalIgnoreCase)
+            ? GetDefaultPSReadLineHistoryPath() : null);
         _options = options ?? new EditorOptions();
         RebuildIndex();
-        if (_options.HistoryMode == HistoryMode.File) LoadFromFile();
+        if (_options.HistoryMode == HistoryMode.File) LoadAll();
     }
     public static string GetDefaultHistoryPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PSAutocomplete", "history.jsonl");
+    public static string GetDefaultPSReadLineHistoryPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Windows", "PowerShell", "PSReadLine", "ConsoleHost_history.txt");
     public void SetPolicy(EditorOptions options)
     {
         lock (_lock)
         {
             var old = _options;
-            bool modeChanged = old.HistoryMode != options.HistoryMode;
+            bool reload = old.HistoryMode != options.HistoryMode
+                || (options.HistoryMode == HistoryMode.File && old.InheritPSReadLineHistory != options.InheritPSReadLineHistory);
             _options = options;
-            if (modeChanged) _entries.Clear();
+            if (reload) _entries.Clear();
             else if (!old.SkipCommands.SequenceEqual(options.SkipCommands))
             {
                 for (var node = _entries.First; node != null;)
@@ -63,9 +68,9 @@ internal sealed class HistoryStore
                     node = next;
                 }
             }
-            if (modeChanged || old.HistoryDuplicates != options.HistoryDuplicates) RebuildIndex();
+            if (reload || old.HistoryDuplicates != options.HistoryDuplicates) RebuildIndex();
             Trim();
-            if (modeChanged && options.HistoryMode == HistoryMode.File) LoadFromFile();
+            if (reload && options.HistoryMode == HistoryMode.File) LoadAll();
         }
     }
     private void RebuildIndex()
@@ -179,6 +184,46 @@ internal sealed class HistoryStore
         int i = 0;
         foreach (char c in item) if (char.ToUpperInvariant(c) == char.ToUpperInvariant(query[i]) && ++i == query.Length) return true;
         return false;
+    }
+    private void LoadAll()
+    {
+        if (_options.InheritPSReadLineHistory && !string.IsNullOrEmpty(_psReadLinePath))
+            LoadFromPSReadLine(_psReadLinePath);
+        LoadFromFile();
+    }
+    private void LoadFromPSReadLine(string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            StringBuilder? multi = null;
+            void Accept(string raw)
+            {
+                string text = LineBuffer.NormalizeNewlines(raw);
+                if (_options.Rules.Classify(text, _options.HistoryMode) != HistoryDisposition.Skip) Remember(text);
+            }
+            foreach (string line in File.ReadLines(path, Encoding.UTF8))
+            {
+                if (line.EndsWith('`'))
+                {
+                    multi ??= new StringBuilder();
+                    multi.Append(line, 0, line.Length - 1).Append('\n');
+                }
+                else if (multi is not null)
+                {
+                    multi.Append(line);
+                    Accept(multi.ToString());
+                    multi = null;
+                }
+                else
+                {
+                    Accept(line);
+                }
+            }
+            if (multi is not null && multi.Length > 0)
+                Accept(multi.ToString(0, multi.Length - 1));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
     private void LoadFromFile()
     {

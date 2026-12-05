@@ -51,7 +51,10 @@ try {
         $rejected=$false; try { Set-PSAutocompleteOption $bad } catch { $rejected=$true }
         Check ($rejected -and $before -ceq (Get-PSAutocompleteOption | ConvertTo-Json -Depth 10 -Compress)) 'Invalid patch changed active configuration'
     }
-    Set-PSAutocompleteOption @{LayoutMode=$null}; Check ((Get-PSAutocompleteOption).LayoutMode -eq 'SinglePaneSwitch') 'Field reset failed'
+    Set-PSAutocompleteOption @{ InheritPSReadLineHistory=$false }
+    Check (-not (Get-PSAutocompleteOption).InheritPSReadLineHistory) 'InheritPSReadLineHistory toggle failed'
+    Set-PSAutocompleteOption @{ LayoutMode=$null; InheritPSReadLineHistory=$null }
+    Check ((Get-PSAutocompleteOption).LayoutMode -eq 'SinglePaneSwitch' -and (Get-PSAutocompleteOption).InheritPSReadLineHistory) 'Field reset failed'
     $ps=[powershell]::Create(); try {
         $otherTheme=$ps.AddScript('param($p) Import-Module $p; (Get-PSAutocompleteOption).Theme; Remove-Module PSAutocomplete').AddArgument($manifest).Invoke()
         Check (-not $ps.HadErrors -and $otherTheme[0] -eq 'CatppuccinMocha' -and (Get-PSAutocompleteOption).Theme -eq 'Terminal16') 'Runspaces shared options'

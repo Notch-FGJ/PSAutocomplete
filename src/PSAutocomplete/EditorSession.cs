@@ -118,6 +118,7 @@ internal sealed class EditorOptions
     public Dictionary<string, string> Colors { get; set; } = [];
     public HistoryMode HistoryMode { get; set; }
     public string HistoryPath { get; set; } = HistoryStore.GetDefaultHistoryPath();
+    public bool InheritPSReadLineHistory { get; set; } = true;
     public int MaxHistory { get; set; } = 5000;
     public HistoryMatch HistoryMatch { get; set; }
     public HistoryDuplicates HistoryDuplicates { get; set; }

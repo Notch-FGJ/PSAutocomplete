@@ -238,6 +238,32 @@ public static class Phase2
                 store.SetPolicy(all); Expect("b","new","B");
                 Check(File.ReadAllBytes(path).SequenceEqual(bytes),"memory-only records or policy changes reached disk");
             });
+            Run("PSReadLine history inheritance: multiline backticks, SkipCommands, ordering, and read-only safety", () =>
+            {
+                string psrl = Path.GetTempFileName();
+                string jsonl = Path.GetTempFileName();
+                try
+                {
+                    File.WriteAllLines(psrl, ["echo legacy", "skip secret-psrl", "Write-Output first`", "Write-Output second", "git status --short"]);
+                    File.WriteAllLines(jsonl, [JsonSerializer.Serialize("git log --oneline")]);
+                    var psrlBytes = File.ReadAllBytes(psrl);
+                    var jsonlBytes = File.ReadAllBytes(jsonl);
+
+                    var opts = Options("""{"SkipCommands":["^skip\\s"],"InheritPSReadLineHistory":true}""");
+                    var store = new HistoryStore(jsonl, opts, psrl);
+                    Check(store.RecallNewestFirst().SequenceEqual(["git log --oneline", "git status --short", "Write-Output first\nWrite-Output second", "echo legacy"]),
+                        "PSReadLine inheritance order/multiline/filter failed: " + string.Join(" | ", store.RecallNewestFirst()));
+                    Check(File.ReadAllBytes(psrl).SequenceEqual(psrlBytes) && File.ReadAllBytes(jsonl).SequenceEqual(jsonlBytes),
+                        "Loading inherited PSReadLine history modified a file on disk");
+
+                    store.SetPolicy(Options("""{"SkipCommands":["^skip\\s"],"InheritPSReadLineHistory":false}"""));
+                    Check(store.RecallNewestFirst().SequenceEqual(["git log --oneline"]), "Disabling InheritPSReadLineHistory did not drop inherited entries");
+
+                    store.SetPolicy(Options("""{"HistoryMode":"MemoryOnly","InheritPSReadLineHistory":true}"""));
+                    Check(store.RecallNewestFirst().Count == 0, "MemoryOnly mode loaded PSReadLine history from disk");
+                }
+                finally { File.Delete(psrl); File.Delete(jsonl); }
+            });
             return passed.ToArray();
         }
         finally { File.Delete(path); }
